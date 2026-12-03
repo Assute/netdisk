@@ -504,12 +504,17 @@ tbody tr:hover{background:#fafbfd}
   color:var(--dim);cursor:pointer;transition:.15s;font-size:14px}
 #drop.hot{border-color:var(--acc);background:#eff5ff;color:var(--txt)}
 #drop b{color:var(--acc);font-weight:600}
-.flist{margin-top:12px;max-height:170px;overflow:auto;font-size:13px}
-.flist div{display:flex;justify-content:space-between;gap:12px;padding:7px 2px;border-bottom:1px solid var(--line)}
-.flist span:last-child{color:var(--dim);flex:none}
-.prog{height:4px;background:#e9edf3;border-radius:2px;margin-top:14px;overflow:hidden;display:none}
-.prog.on{display:block}
-.prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .18s}
+.flist{margin-top:12px;max-height:190px;overflow:auto;font-size:13px}
+.frow{position:relative;display:flex;align-items:center;gap:10px;padding:9px 10px;border-bottom:1px solid var(--line);overflow:hidden}
+.frow .fill{position:absolute;left:0;top:0;bottom:0;width:0;background:#e6efff;transition:width .2s;z-index:0}
+.frow>*:not(.fill){position:relative;z-index:1}
+.frow .fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.frow .fmeta{color:var(--dim);flex:none;font-variant-numeric:tabular-nums}
+.frow .fdel{flex:none;color:var(--dim);cursor:pointer;padding:0 2px}
+.frow.done .fill{background:#e8f7ee}
+.frow.done .fmeta{color:#1f9254}
+.frow.fail .fill{background:#fdecec}
+.frow.fail .fmeta{color:var(--danger-fg)}
 `;
 
 function page(title, body, wrapClass, script) {
@@ -546,11 +551,10 @@ const DRIVE_JS = `
   var picker  = document.getElementById('picker');
   var list    = document.getElementById('flist');
   var goBtn   = document.getElementById('do-upload');
-  var prog    = document.getElementById('prog');
-  var bar     = prog.querySelector('i');
   var hint    = document.getElementById('progress-text');
   var parent  = document.getElementById('cur-p').value;
-  var queue   = [];
+  var queue   = [];   // { file, pct, state: idle|waiting|uploading|done|fail, el }
+  var busy    = false;
 
   function open(m){ m.classList.add('on'); }
   function closeAll(){ mFolder.classList.remove('on'); mUpload.classList.remove('on'); }
@@ -577,29 +581,63 @@ const DRIVE_JS = `
     return (i === 0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i];
   }
 
+  function metaText(it){
+    if (it.state === 'uploading' || it.state === 'waiting') return Math.round((it.pct || 0) * 100) + '%';
+    if (it.state === 'done') return '完成';
+    if (it.state === 'fail') return '失败';
+    return fmt(it.file.size);
+  }
+
+  function paint(it){
+    if (!it.el) return;
+    it.el.fill.style.width = Math.round((it.pct || 0) * 100) + '%';
+    it.el.meta.textContent = metaText(it);
+    var cls = 'frow';
+    if (it.state === 'done') cls += ' done';
+    if (it.state === 'fail') cls += ' fail';
+    it.el.row.className = cls;
+  }
+
   function render(){
     list.innerHTML = '';
-    queue.forEach(function(f, idx){
-      var row = document.createElement('div');
-      var a = document.createElement('span');
-      var b = document.createElement('span');
-      a.textContent = f.name;
-      b.textContent = fmt(f.size) + '  ✕';
-      b.style.cursor = 'pointer';
-      b.addEventListener('click', function(){ queue.splice(idx, 1); render(); });
-      row.appendChild(a); row.appendChild(b);
+    queue.forEach(function(it, idx){
+      var row  = document.createElement('div');
+      var fill = document.createElement('i');
+      var name = document.createElement('span');
+      var meta = document.createElement('span');
+      var del  = document.createElement('span');
+
+      row.className = 'frow';
+      fill.className = 'fill';
+      name.className = 'fname';
+      meta.className = 'fmeta';
+      del.className  = 'fdel';
+
+      name.textContent = it.file.name;
+      meta.textContent = metaText(it);
+      del.textContent  = '✕';
+      fill.style.width = Math.round((it.pct || 0) * 100) + '%';
+      if (busy) del.style.visibility = 'hidden';
+      else del.addEventListener('click', function(){ queue.splice(idx, 1); render(); });
+
+      row.appendChild(fill); row.appendChild(name); row.appendChild(meta); row.appendChild(del);
       list.appendChild(row);
+      it.el = { row: row, fill: fill, meta: meta };
+      paint(it);
     });
-    goBtn.disabled = queue.length === 0;
-    goBtn.textContent = queue.length ? '上传 ' + queue.length + ' 个文件' : '上传';
+    goBtn.disabled = busy || queue.length === 0;
+    if (!busy) goBtn.textContent = queue.length ? '上传 ' + queue.length + ' 个文件' : '上传';
   }
 
   function addFiles(files){
-    Array.prototype.forEach.call(files, function(f){ queue.push(f); });
+    if (busy) return;
+    Array.prototype.forEach.call(files, function(f){
+      queue.push({ file: f, pct: 0, state: 'idle', el: null });
+    });
     render();
   }
 
-  drop.addEventListener('click', function(){ picker.click(); });
+  drop.addEventListener('click', function(){ if (!busy) picker.click(); });
   picker.addEventListener('change', function(){
     addFiles(picker.files);
     picker.value = '';
@@ -627,46 +665,46 @@ const DRIVE_JS = `
     closeAll();
   });
 
-  // 按体积自动分组上传：装得下就一次请求全发（一次传多个文件），
-  // 超过单请求上限才拆开。上限默认 90MB —— 常见 CDN/反代对单请求有 100MB 级限制。
-  goBtn.addEventListener('click', function(){
-    var pick = queue.slice();
-    if (!pick.length) return;
+  // 按体积分批：装得下就一次请求发多个文件，超过单请求上限才拆。
+  // 90MB 是为了避开常见 CDN/反代对单请求 100MB 级的硬限制。
+  var BATCH_MAX = 90 * 1024 * 1024;
 
-    var BATCH_MAX = 90 * 1024 * 1024;
+  function reload(){ location.href = '/drive' + (parent ? '?p=' + encodeURIComponent(parent) : ''); }
+
+  goBtn.addEventListener('click', function(){
+    if (busy || !queue.length) return;
+
+    var items = queue.slice();
     var batches = [];
     var cur = [];
     var curSize = 0;
-    pick.forEach(function(f){
-      if (cur.length && curSize + f.size > BATCH_MAX) {
-        batches.push(cur);
-        cur = [];
-        curSize = 0;
-      }
-      cur.push(f);
-      curSize += f.size;
+    items.forEach(function(it){
+      if (cur.length && curSize + it.file.size > BATCH_MAX) { batches.push(cur); cur = []; curSize = 0; }
+      cur.push(it);
+      curSize += it.file.size;
     });
     if (cur.length) batches.push(cur);
 
-    var totalBytes = pick.reduce(function(s, f){ return s + f.size; }, 0) || 1;
-    var doneBytes = 0;
+    busy = true;
+    items.forEach(function(it){ it.pct = 0; it.state = 'waiting'; paint(it); });
+    render();
+    hint.textContent = '准备上传 ' + items.length + ' 个文件';
+
     var bi = 0;
-    var failed = [];
 
-    function reload() { location.href = '/drive' + (parent ? '?p=' + encodeURIComponent(parent) : ''); }
-
-    goBtn.disabled = true;
-    prog.classList.add('on');
-    bar.style.width = '0%';
+    function markBatch(state){
+      batches[bi].forEach(function(it){ it.state = state; paint(it); });
+    }
 
     function step(){
       if (bi >= batches.length) {
-        if (failed.length) {
-          hint.textContent = '有 ' + failed.length + ' 个失败：' + failed.join('、');
-          goBtn.disabled = false;
-          setTimeout(reload, 2500);
+        busy = false;
+        render();
+        var bad = queue.filter(function(it){ return it.state === 'fail'; });
+        if (bad.length) {
+          hint.textContent = '有 ' + bad.length + ' 个失败';
+          setTimeout(reload, 2600);
         } else {
-          bar.style.width = '100%';
           hint.textContent = '完成，正在刷新…';
           reload();
         }
@@ -674,49 +712,72 @@ const DRIVE_JS = `
       }
 
       var batch = batches[bi];
-      var baseBytes = doneBytes;
-      var label = batches.length > 1 ? '（第 ' + (bi + 1) + '/' + batches.length + ' 批，' + batch.length + ' 个文件）' : '';
-      hint.textContent = '上传中 ' + label;
+      hint.textContent = batches.length > 1
+        ? '第 ' + (bi + 1) + '/' + batches.length + ' 批'
+        : '上传中 0%';
+
+      // 一个请求里多个文件时浏览器只给整体字节数；
+      // 这里按每个文件占请求体的字节区间换算成各自的进度。
+      var bounds = [];
+      var acc = 0;
+      batch.forEach(function(it){
+        bounds.push({ it: it, from: acc, to: acc + (it.file.size || 1) });
+        acc += (it.file.size || 1);
+      });
+
+      batch.forEach(function(it){ it.state = 'uploading'; it.pct = 0; paint(it); });
 
       var fd = new FormData();
       fd.append('p', parent);
-      batch.forEach(function(f){ fd.append('files', f, f.name); });
+      batch.forEach(function(it){ fd.append('files', it.file, it.file.name); });
 
       var xhr = new XMLHttpRequest();
       xhr.open('POST', '/upload');
+
       xhr.upload.addEventListener('progress', function(e){
         if (!e.lengthComputable) return;
-        var overall = (baseBytes + e.loaded) / totalBytes;
-        bar.style.width = Math.round(overall * 100) + '%';
-        hint.textContent = '上传中 ' + Math.round(overall * 100) + '%' + label;
+        bounds.forEach(function(b){
+          var p = (e.loaded - b.from) / (b.to - b.from);
+          b.it.pct = Math.max(0, Math.min(1, p));
+          paint(b.it);
+        });
+        var overall = Math.round((e.loaded / e.total) * 100);
+        hint.textContent = batches.length > 1
+          ? '第 ' + (bi + 1) + '/' + batches.length + ' 批 ' + overall + '%'
+          : '上传中 ' + overall + '%';
       });
+
       xhr.addEventListener('load', function(){
         if (xhr.status >= 200 && xhr.status < 400) {
-          doneBytes = baseBytes + batch.reduce(function(s, f){ return s + f.size; }, 0);
+          batch.forEach(function(it){ it.pct = 1; it.state = 'done'; paint(it); });
           bi += 1;
           return step();
         }
         if (xhr.status === 413) {
-          hint.textContent = '上传失败（413）：超过服务器允许的上传大小，检查 nginx 的 client_max_body_size';
-          failed = batch.map(function(f){ return f.name; });
-          goBtn.disabled = false;
+          markBatch('fail');
+          busy = false;
+          render();
+          hint.textContent = '上传失败（413）：超过服务器允许的大小，检查 nginx 的 client_max_body_size';
           return;
         }
         if (xhr.status === 401 || xhr.status === 302) {
+          markBatch('fail');
+          busy = false;
+          render();
           hint.textContent = '登录已过期，请重新登录';
-          goBtn.disabled = false;
           return;
         }
-        failed = batch.map(function(f){ return f.name + '（' + xhr.status + '）'; });
-        doneBytes = baseBytes;
+        markBatch('fail');
         bi += 1;
         step();
       });
+
       xhr.addEventListener('error', function(){
-        failed = batch.map(function(f){ return f.name + '（网络错误）'; });
+        markBatch('fail');
         bi += 1;
         step();
       });
+
       xhr.send(fd);
     }
 
@@ -952,7 +1013,6 @@ ${banner}
 <input type="file" id="picker" multiple hidden>
 <div id="drop">把文件拖到这里，或 <b>点击选择</b></div>
 <div class="flist" id="flist"></div>
-<div class="prog" id="prog"><i></i></div>
 <div class="foot">
 <span class="dim" id="progress-text" style="margin-right:auto"></span>
 <button type="button" class="ghost" data-close>关闭</button>
