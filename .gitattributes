@@ -8,5 +8,8 @@
 *.service text eol=lf
 *.conf text eol=lf
 
+# Python 源文件（install.sh 里直接 python3 跑，也走 LF）
+*.py text eol=lf
+
 # 图片是二进制
 *.png binary
