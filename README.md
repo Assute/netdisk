@@ -1,36 +1,38 @@
 # 极简网盘
 
-一个单文件的个人网盘：登录、建文件夹、上传、分享下载，全在一个 `server.js` 里，没有构建步骤，没有数据库。
+一个**零依赖**的单文件个人网盘：登录、建文件夹、上传、分享下载，全在一个 `server.js` 里。不需要 `npm install`，没有 `node_modules`，没有构建步骤，没有数据库。
 
-登录 / 新建文件夹 / 上传 / 分享下载。单个 `server.js`，密码 bcrypt 散列，会话走签名 Cookie。
+只用 Node 内置的 `node:http`、`node:crypto`、`node:fs`。克隆下来直接 `node server.js` 就能跑。
 
 ## 它是什么
 
-拿来就跑的个人网盘。`git clone` → `npm install` → `node server.js`，三行命令起服务，默认 3800 端口。
+拿来就跑的个人网盘，默认 3800 端口。
 
 写它是为了替代"把文件塞进聊天软件再转发给自己"这套流程：想要一个自己的地方存文件，能分享个链接给别人，但不想装 Nextcloud 那套要数据库、要 Redis、要一堆容器的东西。
 
+- **零依赖** — `package.json` 里没有 `dependencies`；`node_modules` 不存在也能跑。HTTP 服务、路由、Cookie 会话、multipart 上传解析、密码散列全部手写
 - **没有数据库** — 元数据是 `data/` 下两个 JSON，文件实体落 `storage/`，随机 UUID 命名
 - **没有构建** — 前端就是服务端渲染的 HTML 字符串，主页面外零 JS；上传弹窗那段内联脚本为了拿上传进度才存在
-- **没有明文密码** — `bcryptjs` 10 轮散列，会话是签名 Cookie，`httpOnly` + `sameSite=lax`
+- **没有明文密码** — `crypto.scryptSync` 散列（Node 内置），会话是 HMAC 签名 Cookie，`httpOnly` + `sameSite=lax`
 
 ## 功能
 
 | 功能 | 说明 |
 |---|---|
-| 登录 | 账号密码，bcrypt 校验，失败 401 |
+| 登录 | 账号密码，scrypt 校验，失败 401 |
 | 账号设置 | 登录后可改账号和密码，改前必须验证当前密码 |
 | 文件夹 | 无限层级，面包屑导航，删除级联清理子项和磁盘文件 |
-| 上传 | 拖拽或点选，多文件，XHR 带进度条，单文件 512MB |
-| 分享 | 一键生成长链接，文件和文件夹都能分享，文件夹分享页递归列出内容 |
+| 上传 | 拖拽或点选，多文件，XHR 带进度条，单文件默认 512MB |
+| 分享 | 一键生成链接，文件和文件夹都能分享，文件夹分享页递归列出内容 |
 | 下载 | 登录下载 + 分享链接公开下载，分享下载会校验祖先链防越权 |
 
 ## 启动
 
+需要 Node.js 18 或更高。**不需要 npm install。**
+
 ```bash
 git clone <this-repo>
 cd netdisk
-npm install
 node server.js
 ```
 
@@ -39,18 +41,24 @@ node server.js
 - 账号：`123456`
 - 密码：`123456`
 
-默认端口 3800。换端口：`$env:PORT=8080; node server.js`
+可选环境变量：
+
+```bash
+PORT=8080 node server.js        # 换端口
+MAX_SIZE=1048576 node server.js # 单文件上限（字节），默认 512MB
+SESSION_SECRET=xxxx node server.js # 固定会话签名密钥，否则每次启动随机
+```
 
 ## 目录
 
 | 路径 | 作用 |
 |---|---|
-| `server.js` | 全部逻辑（路由 + 模板） |
-| `data/users.json` | 用户表，只存 bcrypt 散列，从不存明文 |
+| `server.js` | 全部逻辑（HTTP 服务 + 路由 + 模板 + multipart 解析 + 会话） |
+| `data/users.json` | 用户表，只存 scrypt 散列，从不存明文 |
 | `data/files.json` | 文件/文件夹元数据（含分享 token） |
 | `storage/` | 文件实体，落盘名是随机 UUID，不用原文件名 |
 
-首次启动自动创建 `data/users.json` 并写入 `123456` 的散列。想换账号密码就删掉该文件重启，改 `server.js` 顶部的 `ACCOUNT` 常量。
+首次启动自动创建 `data/users.json` 并写入 `123456` 的散列。想换初始账号密码就删掉该文件重启，或改 `server.js` 顶部的 `ACCOUNT` 常量。
 
 ## 界面
 
@@ -68,7 +76,7 @@ node server.js
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 有会话跳 `/drive`，否则跳 `/login` |
-| GET/POST | `/login` | 登录，bcrypt 校验，失败返 401 |
+| GET/POST | `/login` | 登录，scrypt 校验，失败返 401 |
 | GET | `/logout` | 销毁会话 |
 | GET/POST | `/account` | 账号设置，改账号/改密码，需验证当前密码 |
 | GET | `/drive?p=<folderId>` | 目录浏览，`p` 为空表示根 |
@@ -82,17 +90,22 @@ node server.js
 
 ## 实现要点
 
-- **密码**：`bcryptjs` 10 轮散列存盘；比对走 `bcrypt.compareSync`，不做明文比较。
-- **改账号密码**：`/account` 先 `compareSync` 校验当前密码，通过后才允许改；账号重名拒绝、密码低于 4 位拒绝、两次不一致拒绝。改完会话里的用户名同步更新，不用重新登录。
-- **会话**：`express-session`，`httpOnly` + `sameSite=lax`，密钥每次启动随机（想固定就设 `$env:SESSION_SECRET`）。会话存内存，重启即登出。
-- **文件名**：`multipart` 的 `filename` 字段被 busboy 按 latin1 解出，`fixName()` 重新按 UTF-8 解码，中文名不乱码。
-- **越权**：所有写操作校验 `item.userId === 会话用户`；分享下载额外校验目标项在分享根的子树内，否则 403。
-- **分享范围**：token 一旦生成永久有效，重新点分享复用同一个；删除条目时连带失效。
-- **上限**：单文件 512MB、单次 20 个，超限返 413。要放大改 `MAX_SIZE`。
-- **前端脚本**：只有主目录页注入 `DRIVE_JS`，登录页与分享页仍是纯静态；上传走 `XMLHttpRequest` 拿 `upload.onprogress`，普通 `fetch` 拿不到上传进度。
+**没有框架，所以这些都自己写了：**
+
+- **路由** — `route(method, '/s/:token/f/:id', handler)` 把 `:param` 编译成正则捕获组，命中后填 `ctx.params` 再调用处理函数。404 是兜底。
+- **请求体** — 普通表单读进内存（上限 256KB）后交给 `URLSearchParams`；文件上传不读内存。
+- **multipart 解析** — 手写流式解析器 `ByteReader`：按 boundary 定位段，头部用 `\r\n\r\n` 切开，文件段边收边写盘（`streamUntil`，只保留 `boundary.length + 2` 字节尾巴防截断），所以传 500MB 也不爆内存。
+- **密码** — `crypto.scryptSync(密码, 随机盐, 64)`，存成 `scrypt$盐$散列`；校验用 `timingSafeEqual` 定时比较防时序侧信道。
+- **会话** — `Map` 存内存，Cookie 是 `sid.HMAC-SHA256(sid)`；校验时先比签名再查表，篡改 sid 直接无效。7 天过期，每分钟清一次过期项。
+- **文件名** — 自己解析 `Content-Disposition`，支持 RFC 5987 的 `filename*=UTF-8''...`，中文名不乱码（不用 latin1 转换）。下载响应用 `filename*=UTF-8''` + ASCII 兜底两个字段。
+- **改账号密码** — `/account` 先校验当前密码，通过后才允许改；账号重名拒绝、密码低于 4 位拒绝、两次不一致拒绝。改完会话里的用户名同步更新，不用重新登录。
+- **越权** — 所有写操作校验 `item.userId === 会话用户`；分享下载额外校验目标项在分享根的子树内，否则 403。
+- **上限与清理** — 单文件 512MB、单次 20 个，超限返 413，并把已经写了一半的文件连同句柄一起清掉（Windows 下必须先等 `close` 事件再 `unlink`，否则删不掉）。
+- **数据文件损坏** — `data/*.json` 解析失败时**不会**当空库重建，直接报错退出，避免静默丢数据；同时容忍 BOM。
 
 ## 已知边界
 
 - 会话与元数据在内存 + JSON 文件，单进程；多实例要换 Redis 会话与数据库。
 - 无用户注册、无回收站、无断点续传；进度条是整个请求的百分比，不是分片。
 - 分享链接不可撤销，只能删条目；要撤销功能给 `shareToken` 加个 `revoke` 路由清空即可。
+- HTTPS 由前面的反向代理（Nginx / Caddy）负责，服务本身只监听明文 HTTP。
