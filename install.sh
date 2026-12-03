@@ -28,6 +28,7 @@ DRY_RUN=0
 
 c_green() { printf '\033[32m%s\033[0m' "$1"; }
 c_red()   { printf '\033[31m%s\033[0m' "$1"; }
+c_yellow(){ printf '\033[33m%s\033[0m' "$1"; }
 c_dim()   { printf '\033[2m%s\033[0m' "$1"; }
 
 say()  { printf '  %s\n' "$*"; }
@@ -240,6 +241,36 @@ nginx_has_server() {
   return 1
 }
 
+# 列出所有声明了这个域名的配置文件（重复 server_name 时 nginx 只用第一个）
+server_blocks_for() {
+  local domain="$1"
+  nginx -T 2>/dev/null | awk -v d="$domain" '
+    /^# configuration file / { f = $4; sub(/:$/, "", f) }
+    /^[ \t]*server_name[ \t]/ { if (index($0, d)) print f }
+  ' | awk '!seen[$0]++'
+}
+
+# 上传体积自检：真发 2MB 上去，看是被 nginx 挡住还是到了应用
+probe_body_limit() {
+  local domain="$1" tmp code
+  tmp="$(mktemp /tmp/nb.XXXXXX)"
+  head -c 2097152 /dev/zero > "$tmp" 2>/dev/null || dd if=/dev/zero of="$tmp" bs=1M count=2 2>/dev/null
+  if [[ -n "$domain" ]]; then
+    code="$(curl -s -o /dev/null -m 25 -w '%{http_code}' -H "Host: $domain" \
+            --data-binary "@$tmp" "http://127.0.0.1/login" 2>/dev/null || true)"
+  else
+    code="$(curl -s -o /dev/null -m 25 -w '%{http_code}' \
+            --data-binary "@$tmp" "http://127.0.0.1:$PORT/login" 2>/dev/null || true)"
+  fi
+  rm -f "$tmp"
+  if [[ "$code" == "413" ]]; then
+    printf '%s' "$(c_red '被拒（2MB 就 413，说明 client_max_body_size 没生效）')"
+    return 1
+  fi
+  printf '%s' "$(c_green "通过（2MB 请求返回 $code）")"
+  return 0
+}
+
 # 有些机器上 nginx.conf 里 sites-enabled 的 include 被注释掉了，
 # 光写文件不生效。这里发现没加载就自动退回 conf.d。
 ensure_loaded() {
@@ -391,9 +422,38 @@ configure_nginx() {
   hdr="$(curl -sI -H "Host: $domain" "http://127.0.0.1/login" 2>/dev/null || true)"
   if echo "$hdr" | grep -qi 'x-frame-options'; then has_app_hdr=1; else has_app_hdr=0; fi
 
+  # 重复 server_name 检查：多个块抢同一域名时，nginx 只用第一个，
+  # 我们写的 client_max_body_size / 反代头可能完全不生效
+  local blocks nblocks
+  blocks="$(server_blocks_for "$domain")"
+  nblocks="$(printf '%s\n' "$blocks" | grep -c . 2>/dev/null || echo 0)"
+  if [[ "${nblocks:-0}" -gt 1 ]]; then
+    bad "有 $nblocks 个 server 块都在处理 $domain，nginx 只用第一个"
+    printf '%s\n' "$blocks" | sed 's/^/      /'
+    say "这会让 client_max_body_size、X-Forwarded-Proto 等设置不生效"
+    say "修法：把多余的那份删掉，或改它的 server_name，然后 nginx -s reload"
+  fi
+
+  # 上传体积自检：真发 2MB，确认没被 1MB 默认值挡住
+  printf '  上传体积  '
+  if ! probe_body_limit "$domain"; then
+    printf '\n'
+    say "  常见原因："
+    say "    1) 生效的是另一个 server 块（见上面列出的文件），里面没有 client_max_body_size"
+    say "    2) nginx.conf 的 http{} 里限制了体积，而该块没有覆盖"
+    say "    3) 站点前面还有一层 CDN 限制单请求体积"
+    printf '\n'
+    save_state "$domain"
+    return 1
+  fi
+  printf '\n'
+
   if [[ "$code" == "200" ]]; then
     good "反代自检通过（带 Host 头访问 127.0.0.1/login 返回 200）"
     say "访问地址：http://$domain"
+  elif [[ "$code" == "301" || "$code" == "302" || "$code" == "308" ]]; then
+    good "反代自检通过（HTTP 返回 $code 跳转到 HTTPS）"
+    say "访问地址：https://$domain"
   else
     bad "反代自检返回 $code"
     if [[ $has_app_hdr == 1 ]]; then
@@ -561,6 +621,15 @@ show_status() {
   if command -v nginx >/dev/null 2>&1; then
     printf '  nginx     %s，%s\n' "$(nginx -v 2>&1 | sed 's#.*/##')" "$(nginx_style_cn)"
     printf '  反向代理  %s\n' "$(proxy_state "$domain")"
+    printf '  上传体积  %s\n' "$(probe_body_limit "$domain" 2>&1)"
+    if [[ -n "$domain" ]]; then
+      local blocks; blocks="$(server_blocks_for "$domain")"
+      local nb; nb="$(printf '%s\n' "$blocks" | grep -c . 2>/dev/null || echo 0)"
+      if [[ "${nb:-0}" -gt 1 ]]; then
+        printf '  %s\n' "$(c_yellow "注意：有 $nb 个 server 块抢 $domain（nginx 只用第一个）")"
+        printf '%s\n' "$blocks" | sed 's/^/            /'
+      fi
+    fi
   else
     printf '  nginx     %s\n' "$(c_dim '未安装')"
   fi
@@ -712,16 +781,28 @@ proxy_state() {
     printf '未配置'
     return
   fi
-  if [[ -n "$domain" ]]; then
-    local code; code="$(http_code "http://127.0.0.1/login" -H "Host: $domain")"
-    if [[ "$code" == "200" ]]; then
-      printf '%s' "$(c_green "已生效")"
-    else
-      printf '%s' "$(c_red "配置在但返回 $code")"
-    fi
-  else
+  if [[ -z "$domain" ]]; then
     printf '已配置（未记录域名）'
+    return
   fi
+
+  local code redirect
+  code="$(http_code "http://127.0.0.1/login" -H "Host: $domain")"
+  redirect="$(curl -s -o /dev/null -m 2 -w '%{redirect_url}' -H "Host: $domain" "http://127.0.0.1/login" 2>/dev/null || true)"
+  case "$code" in
+    200)
+      printf '%s' "$(c_green '已生效')" ;;
+    301|302|307|308)
+      if [[ "${redirect:-}" == https://* ]]; then
+        printf '%s' "$(c_green '已生效（HTTP 跳 HTTPS）')"
+      else
+        printf '%s' "$(c_yellow "跳转到 ${redirect:-未知}")"
+      fi ;;
+    000)
+      printf '%s' "$(c_red '连接失败')" ;;
+    *)
+      printf '%s' "$(c_red "配置在但返回 $code")" ;;
+  esac
 }
 
 cert_state() {
