@@ -437,7 +437,8 @@ async function parseMultipart(req, destDir) {
 /* ---------- 模板 ---------- */
 
 const CSS = `
-:root{--bg:#0e1116;--panel:#161b23;--line:#242c37;--txt:#e6e9ee;--dim:#8b96a5;--acc:#4c8dff}
+:root{--bg:#f4f6fa;--panel:#ffffff;--line:#e3e8ef;--txt:#1c2430;--dim:#6b7684;--acc:#2563eb;
+  --ghost:#eef1f6;--danger-bg:#fdecec;--danger-fg:#c02b2b;--ring:rgba(37,99,235,.14)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
 a{color:var(--acc);text-decoration:none}
@@ -447,24 +448,29 @@ a:hover{text-decoration:underline}
 .top h1{font-size:19px;margin:0;font-weight:600;letter-spacing:.5px}
 .top .sp{flex:1}
 .dim{color:var(--dim);font-size:13px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px;
+  box-shadow:0 1px 2px rgba(16,24,40,.04)}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
-input[type=text],input[type=password],input[type=file]{background:#0f141b;border:1px solid var(--line);color:var(--txt);
+input[type=text],input[type=password],input[type=file]{background:#fff;border:1px solid var(--line);color:var(--txt);
   border-radius:8px;padding:9px 12px;font-size:14px;outline:none;flex:1;min-width:180px}
-input:focus{border-color:var(--acc)}
+input::placeholder{color:#a3adba}
+input:focus{border-color:var(--acc);box-shadow:0 0 0 3px var(--ring)}
 button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:9px 16px;font-size:14px;cursor:pointer}
-button.ghost{background:#222a35}
-button.danger{background:#3a2028;color:#ff8690}
+button:hover{filter:brightness(1.06)}
+button:disabled{opacity:.5;cursor:not-allowed;filter:none}
+button.ghost{background:var(--ghost);color:var(--txt)}
+button.danger{background:var(--danger-bg);color:var(--danger-fg)}
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);font-size:14px;vertical-align:middle}
 th{color:var(--dim);font-weight:500;font-size:12px;letter-spacing:.6px;text-transform:uppercase}
 td.a{text-align:right;white-space:nowrap}
 td.a form{display:inline}
 td.a button{padding:5px 10px;font-size:12px}
+tbody tr:hover{background:#fafbfd}
 .crumb{margin-bottom:14px;font-size:14px}
-.banner{background:#132033;border:1px solid #1f3a5f;border-radius:10px;padding:12px 14px;margin-bottom:16px;font-size:14px}
-.banner input{width:100%;margin-top:6px;background:#0b1220;border:1px solid #1f3a5f;color:#cfe2ff;border-radius:7px;padding:8px 10px}
-.err{color:#ff8690}
+.banner{background:#eff5ff;border:1px solid #cfe0ff;border-radius:10px;padding:12px 14px;margin-bottom:16px;font-size:14px;color:#1e3a8a}
+.banner input{width:100%;margin-top:6px;background:#fff;border:1px solid #cfe0ff;color:#1e3a8a;border-radius:7px;padding:8px 10px}
+.err{color:var(--danger-fg)}
 .empty{color:var(--dim);padding:26px 0;text-align:center;font-size:14px}
 .tree{list-style:none;padding-left:0;margin:0}
 .tree ul{list-style:none;padding-left:22px;margin:6px 0;border-left:1px dashed var(--line)}
@@ -472,7 +478,7 @@ td.a button{padding:5px 10px;font-size:12px}
 .wrap.h{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px}
 .loginbox{width:100%;max-width:380px}
 .loginbox h1{font-size:20px;margin:0 0 20px;text-align:center;font-weight:600;letter-spacing:4px}
-.loginbox .card{padding:26px 24px}
+.loginbox .card{padding:26px 24px;box-shadow:0 6px 24px rgba(16,24,40,.07)}
 .loginbox .row{margin-bottom:14px}
 .loginbox .row:last-child{margin-bottom:0}
 .loginbox .row button{width:100%}
@@ -480,20 +486,22 @@ td.a button{padding:5px 10px;font-size:12px}
 .head .crumb{margin:0;flex:1;min-width:140px}
 .head .acts{display:flex;gap:8px;flex:none}
 .head .acts button{padding:7px 15px;font-size:13px;border-radius:8px}
-.mask{position:fixed;inset:0;background:rgba(0,0,0,.62);display:none;align-items:center;justify-content:center;z-index:60;padding:18px}
+.mask{position:fixed;inset:0;background:rgba(17,24,39,.38);display:none;align-items:center;justify-content:center;z-index:60;padding:18px}
 .mask.on{display:flex}
-.dialog{width:100%;max-width:440px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}
+.dialog{width:100%;max-width:440px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;
+  box-shadow:0 18px 48px rgba(16,24,40,.18)}
 .dialog h2{font-size:16px;margin:0 0 16px;font-weight:600}
 .dialog .foot{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
 .dialog .foot button{padding:8px 18px}
 .dialog input[type=text]{width:100%}
-#drop{border:1.5px dashed #2e3846;border-radius:10px;padding:34px 18px;text-align:center;color:var(--dim);cursor:pointer;transition:.15s;font-size:14px}
-#drop.hot{border-color:var(--acc);background:#152238;color:var(--txt)}
+#drop{border:1.5px dashed #d3dae4;background:#fbfcfe;border-radius:10px;padding:34px 18px;text-align:center;
+  color:var(--dim);cursor:pointer;transition:.15s;font-size:14px}
+#drop.hot{border-color:var(--acc);background:#eff5ff;color:var(--txt)}
 #drop b{color:var(--acc);font-weight:600}
 .flist{margin-top:12px;max-height:170px;overflow:auto;font-size:13px}
 .flist div{display:flex;justify-content:space-between;gap:12px;padding:7px 2px;border-bottom:1px solid var(--line)}
 .flist span:last-child{color:var(--dim);flex:none}
-.prog{height:4px;background:var(--line);border-radius:2px;margin-top:14px;overflow:hidden;display:none}
+.prog{height:4px;background:#e9edf3;border-radius:2px;margin-top:14px;overflow:hidden;display:none}
 .prog.on{display:block}
 .prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .18s}
 `;
