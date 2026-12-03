@@ -1,0 +1,17 @@
+# 依赖
+node_modules/
+
+# 运行时数据（含密码散列、文件元数据、上传的文件实体）
+data/
+storage/
+
+# 本地日志与临时文件
+*.log
+*.tmp
+npm-debug.log*
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
