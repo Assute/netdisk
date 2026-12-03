@@ -747,6 +747,70 @@ show_logs() {
   return 0
 }
 
+# 谁在监听这个端口（判断是不是有别的进程抢着跑旧代码）
+port_owner() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltnp 2>/dev/null | awk -v pat=":$PORT\$" '$4 ~ pat {print "    " $0}'
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -ltnp 2>/dev/null | awk -v pat=":$PORT " '$4 ~ pat {print "    " $0}'
+  else
+    printf '    （没有 ss / netstat）\n'
+  fi
+}
+
+diagnose() {
+  step "诊断信息（把这些发给维护者）"
+  if [[ $DRY_RUN == 1 ]]; then
+    printf '  %s 干跑不采集\n' "$(c_dim '[dry-run]')"
+    return 0
+  fi
+  load_state
+  printf '  时间         %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+  printf '  系统         %s\n' "$(uname -srm 2>/dev/null || echo unknown)"
+  printf '  python       %s\n' "$(command -v python3 || echo '未安装')"
+  printf '  应用目录     %s\n' "$APP_DIR"
+  printf '  文件版本     %s\n' "$(file_version)"
+  printf '  运行版本     %s\n' "$(running_version)"
+  printf '  域名         %s\n' "${DOMAIN:-未设置}"
+  printf '  占用磁盘     %s\n' "$(data_size)"
+  printf '\n  监听 %s：\n' "$PORT"
+  port_owner
+
+  printf '\n  /version 返回：\n'
+  local vjson
+  vjson="$(curl -s -m 3 "http://127.0.0.1:$PORT/version" 2>/dev/null || true)"
+  if [[ -z "$vjson" ]]; then
+    printf '    （空 —— 说明 3800 上跑的不是新版，或者压根没在跑）\n'
+  else
+    printf '    %s\n' "$vjson"
+  fi
+
+  printf '\n  文件里的新版标记：\n'
+  local m c
+  for m in 'm-share' 'js-share' 'no-store' 'VERSION'; do
+    c="$(grep -c "$m" "$APP_DIR/netdisk.py" 2>/dev/null || true)"
+    printf '    %-10s %s 处\n' "$m" "${c:-0}"
+  done
+
+  printf '\n  反向代理：%s\n' "$(proxy_state "${DOMAIN:-}")"
+  if command -v nginx >/dev/null 2>&1; then
+    local blocks nb
+    blocks="$(server_blocks_for "${DOMAIN:-}")"
+    nb="$(printf '%s\n' "$blocks" | grep -c . 2>/dev/null || true)"
+    printf '  抢域名的 server 块：%s 个\n' "${nb:-0}"
+    printf '%s\n' "$blocks" | sed 's/^/    /'
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    printf '\n  systemd 状态：\n'
+    systemctl status netdisk --no-pager -l 2>&1 | sed -n '1,10p' | sed 's/^/    /'
+    printf '\n  最近日志：\n'
+    journalctl -u netdisk -n 15 --no-pager 2>/dev/null | sed 's/^/    /'
+  fi
+  printf '\n'
+  return 0
+}
+
 do_uninstall() {
   step "卸载"
   if ! confirm "确认卸载？应用文件和反向代理配置会被移除"; then
