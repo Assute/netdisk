@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # ---------- 配置 ----------
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+VERSION = '1.8.0'
 DATA_DIR = os.path.join(ROOT, 'data')
 STORE_DIR = os.path.join(ROOT, 'storage')
 USERS_FILE = os.path.join(DATA_DIR, 'users.json')
@@ -1361,10 +1362,14 @@ class Handler(BaseHTTPRequestHandler):
 # ---------- 启动 ----------
 
 def main():
+    if '--version' in sys.argv or '-v' in sys.argv:
+        print(VERSION)
+        return
     boot()
     server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
     server.daemon_threads = True
-    print('网盘已启动: http://127.0.0.1:%d  账号: %s  依赖: 仅 Python 标准库' % (PORT, ACCOUNT[0]), flush=True)
+    print('网盘已启动 v%s: http://127.0.0.1:%d  账号: %s  依赖: 仅 Python 标准库'
+          % (VERSION, PORT, ACCOUNT[0]), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -124,6 +124,15 @@ find_python() {
   return 1
 }
 
+# 从 netdisk.py 里读版本号（不依赖 python 是否可用）
+file_version() {
+  local f="${1:-$APP_DIR/netdisk.py}"
+  [[ -f "$f" ]] || { printf '未安装'; return; }
+  local v
+  v="$(grep -m1 "^VERSION" "$f" 2>/dev/null | sed "s/.*'\([^']*\)'.*/\1/")"
+  printf '%s' "${v:-未知}"
+}
+
 fetch_source() {
   local self_dir="" tmp=""
   if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
@@ -140,16 +149,18 @@ fetch_source() {
   SELF_DIR="$self_dir"
   TMP_DL="$(mktemp /tmp/netdisk.XXXXXX.py)"
   step "下载 netdisk.py"
+  # 加时间戳穿透 raw.githubusercontent 的 CDN 缓存，否则可能拿到旧版本
+  local url="$RAW_BASE/netdisk.py?v=$(date +%s)"
   if command -v curl >/dev/null 2>&1; then
-    run curl -fsSL "$RAW_BASE/netdisk.py" -o "$TMP_DL" || { bad "下载失败"; return 1; }
+    run curl -fsSL "$url" -o "$TMP_DL" || { bad "下载失败"; return 1; }
   elif command -v wget >/dev/null 2>&1; then
-    run wget -qO "$TMP_DL" "$RAW_BASE/netdisk.py" || { bad "下载失败"; return 1; }
+    run wget -qO "$TMP_DL" "$url" || { bad "下载失败"; return 1; }
   else
     bad "没有 curl / wget，请先 git clone 仓库再跑"
     return 1
   fi
   SRC_FILE="$TMP_DL"
-  good "已下载"
+  good "已下载（版本 $(file_version "$TMP_DL")）"
   return 0
 }
 
@@ -169,7 +180,7 @@ install_app() {
     chown -R "$SVC_USER:$SVC_USER" "$APP_DIR"
     chmod 0750 "$APP_DIR/data" "$APP_DIR/storage"
   fi
-  good "文件就位"
+  good "文件就位（版本 $(file_version "$APP_DIR/netdisk.py")）"
 
   say "写 systemd 服务"
   if [[ $DRY_RUN == 1 ]]; then
@@ -844,6 +855,7 @@ banner() {
   printf '  %s\n' "$(c_dim '零依赖 · Python 标准库 · 不需要 node')"
   printf '\n'
   printf '  服务    %s\n' "$(svc_state)"
+  printf '  版本    %s\n' "$(file_version)"
   if [[ $DRY_RUN == 1 ]]; then
     printf '  本机    %s\n' "http://127.0.0.1:$PORT/login（干跑不探测）"
   else
