@@ -466,6 +466,8 @@ tbody tr:hover{background:#fafbfd}
 .tree ul{list-style:none;padding-left:22px;margin:6px 0;border-left:1px dashed var(--line)}
 .tree li{padding:6px 0}
 .wrap.h{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px}
+.sharebox{width:100%;max-width:560px}
+.sharebox .card{box-shadow:0 6px 24px rgba(16,24,40,.07)}
 .loginbox{width:100%;max-width:380px}
 .loginbox h1{font-size:20px;margin:0 0 20px;text-align:center;font-weight:600;letter-spacing:4px}
 .loginbox .card{padding:26px 24px;box-shadow:0 6px 24px rgba(16,24,40,.07)}
@@ -567,8 +569,62 @@ DRIVE_JS = r"""
   var queue   = [];   // { file, pct, state: idle|waiting|uploading|done|fail, el }
   var busy    = false;
 
+  var mShare = document.getElementById('m-share');
+  var shareUrl = document.getElementById('share-url');
+  var shareName = document.getElementById('share-name');
+  var copyBtn = document.getElementById('do-copy');
+
   function open(m){ m.classList.add('on'); }
-  function closeAll(){ mFolder.classList.remove('on'); mUpload.classList.remove('on'); }
+  function closeAll(){
+    mFolder.classList.remove('on');
+    mUpload.classList.remove('on');
+    if (mShare) mShare.classList.remove('on');
+  }
+
+  // 分享：点按钮 -> 后端生成/复用 token -> 弹窗显示链接，可复制
+  Array.prototype.forEach.call(document.querySelectorAll('.js-share'), function(btn){
+    btn.addEventListener('click', function(){
+      var id = btn.getAttribute('data-id');
+      btn.disabled = true;
+      fetch('/share', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-requested-with': 'fetch' },
+        body: new URLSearchParams({ id: id, p: parent }).toString()
+      })
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+          btn.disabled = false;
+          if (!d || !d.url) return;
+          if (shareName) shareName.textContent = d.name || '';
+          shareUrl.value = d.url;
+          if (copyBtn) copyBtn.textContent = '复制链接';
+          open(mShare);
+          shareUrl.select();
+        })
+        .catch(function(){ btn.disabled = false; });
+    });
+  });
+
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function(){
+      var done = function(){
+        copyBtn.textContent = '已复制';
+        setTimeout(function(){ copyBtn.textContent = '复制链接'; }, 1400);
+      };
+      var text = shareUrl.value;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function(){
+          shareUrl.select();
+          try { document.execCommand('copy'); } catch (e) {}
+          done();
+        });
+      } else {
+        shareUrl.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        done();
+      }
+    });
+  }
 
   document.getElementById('btn-folder').addEventListener('click', function(){
     open(mFolder);
@@ -820,12 +876,11 @@ def rows_html(items, p):
             label = '<a href="/dl/%s">📄 %s</a>' % (f.get('id'), name)
             confirm = '删除该文件？'
         actions = (
-            '<form method="post" action="/share"><input type="hidden" name="id" value="%s">'
-            '<input type="hidden" name="p" value="%s"><button class="ghost">分享</button></form>\n'
+            '<button type="button" class="ghost js-share" data-id="%s">分享</button>\n'
             '<form method="post" action="/delete" onsubmit="return confirm(\'%s\')">'
             '<input type="hidden" name="id" value="%s"><input type="hidden" name="p" value="%s">'
             '<button class="danger">删除</button></form>'
-        ) % (f.get('id'), esc(p), confirm, f.get('id'), esc(p))
+        ) % (f.get('id'), confirm, f.get('id'), esc(p))
         size = '文件夹' if f.get('type') == 'folder' else fmt_size(f.get('size'))
         when = str(f.get('createdAt') or '')[:16].replace('T', ' ')
         out.append(
@@ -846,20 +901,12 @@ def drive_html(handler, sess, p, share_token, ok_flag):
 
     notice = '<div class="banner">账号设置已保存（账号或密码已更新）</div>' if ok_flag else ''
 
-    banner = ''
-    if share_token:
-        banner = (
-            '<div class="banner">分享链接（任何人凭链接可下载）\n'
-            '<input type="text" readonly value="%s/s/%s" onclick="this.select()"></div>'
-            % (esc(base_url(handler.headers)), esc(share_token))
-        )
-
     body = (
         '<div class="top"><h1>我的网盘</h1><span class="dim">' + esc(sess['data'].get('uname')) + '</span>'
         '<span class="sp"></span>\n'
         '<a class="dim" href="/account">账号设置</a><span class="dim">·</span>'
         '<a class="dim" href="/logout">退出登录</a></div>\n'
-        + notice + banner +
+        + notice +
         '<input type="hidden" id="cur-p" value="' + esc(p) + '">\n'
         '<div class="card">\n'
         '<div class="head">\n'
@@ -885,6 +932,14 @@ def drive_html(handler, sess, p, share_token, ok_flag):
         '<span class="dim" id="progress-text" style="margin-right:auto"></span>\n'
         '<button type="button" class="ghost" data-close>关闭</button>\n'
         '<button type="button" id="do-upload" disabled>上传</button>\n'
+        '</div>\n</div>\n</div>\n\n'
+        '<div class="mask" id="m-share">\n<div class="dialog">\n<h2>分享链接</h2>\n'
+        '<p class="dim" id="share-name" style="margin:0 0 10px"></p>\n'
+        '<input type="text" id="share-url" readonly onclick="this.select()">\n'
+        '<p class="dim" style="margin:10px 0 0">拿到链接的人无需登录即可下载</p>\n'
+        '<div class="foot">\n'
+        '<button type="button" class="ghost" data-close>关闭</button>\n'
+        '<button type="button" id="do-copy">复制链接</button>\n'
         '</div>\n</div>\n</div>'
     )
     return page('我的网盘', body, '', DRIVE_JS)
@@ -953,6 +1008,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def html(self, body, status=200, extra=None):
         self._send(status, body, 'text/html; charset=utf-8', extra)
+
+    def json(self, obj, status=200):
+        self._send(status, json.dumps(obj, ensure_ascii=False), 'application/json; charset=utf-8')
 
     def text(self, body, status=200):
         self._send(status, body, 'text/plain; charset=utf-8')
@@ -1167,6 +1225,8 @@ class Handler(BaseHTTPRequestHandler):
     def h_share(self):
         if not self.need_login():
             return
+        wants_json = (self.headers.get('X-Requested-With') == 'fetch'
+                      or 'application/json' in (self.headers.get('Accept') or ''))
         form = self.read_form()
         p = form.get('p') or ''
         item = by_id(form.get('id') or '')
@@ -1175,8 +1235,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not item.get('shareToken'):
                     item['shareToken'] = secrets.token_hex(12)
                     persist_files()
+            token = item['shareToken']
+            if wants_json:
+                return self.json({
+                    'ok': True,
+                    'token': token,
+                    'name': item.get('name'),
+                    'url': '%s/s/%s' % (base_url(self.headers), token),
+                })
             q = ('p=%s&' % urllib.parse.quote(p)) if p else ''
-            return self.redirect('/drive?%sshare=%s' % (q, item['shareToken']))
+            return self.redirect('/drive?%sshare=%s' % (q, token))
+        if wants_json:
+            return self.json({'ok': False, 'error': 'not found'}, 404)
         self.redirect('/drive')
 
     # ---- 删除 ----
@@ -1247,30 +1317,32 @@ class Handler(BaseHTTPRequestHandler):
     def h_share_page(self):
         root = self._shared_root(self.params[0])
         if not root:
-            return self.html(page('链接失效', '<div class="card"><p class="err">分享链接不存在或已失效</p></div>'), 404)
-        owner = next((u for u in USERS if u.get('id') == root.get('userId')), None)
-        owner_name = esc(owner.get('username')) if owner else '未知'
+            return self.html(page('链接失效',
+                                  '<div class="sharebox"><div class="card"><p class="err">分享链接不存在或已失效</p></div></div>',
+                                  'h'), 404)
         token = root['shareToken']
 
         if root.get('type') == 'file':
             body = (
-                '<div class="top"><h1>分享文件</h1></div>\n<div class="card">\n'
-                '<p style="font-size:16px">📄 ' + esc(root.get('name')) + '</p>\n'
-                '<p class="dim">' + fmt_size(root.get('size')) + ' · 分享者 ' + owner_name + '</p>\n'
-                '<p><a href="/s/' + token + '/f/' + root['id'] + '"><button type="button">下载</button></a></p>\n'
-                '</div>'
+                '<div class="sharebox">\n'
+                '<div class="card" style="text-align:center">\n'
+                '<p style="font-size:16px;margin:0 0 6px">📄 ' + esc(root.get('name')) + '</p>\n'
+                '<p class="dim" style="margin:0 0 18px">' + fmt_size(root.get('size')) + '</p>\n'
+                '<a href="/s/' + token + '/f/' + root['id'] + '"><button type="button">下载</button></a>\n'
+                '</div>\n</div>'
             )
-            return self.html(page('分享文件', body))
+            return self.html(page('分享文件', body, 'h'))
 
         total = len(descendants(root['userId'], root['id']))
         body = (
-            '<div class="top"><h1>分享文件夹</h1></div>\n<div class="card">\n'
-            '<p style="font-size:16px">📁 ' + esc(root.get('name')) + '</p>\n'
-            '<p class="dim">' + str(total) + ' 项 · 分享者 ' + owner_name + '</p>\n'
-            '<div style="margin-top:14px">' + share_tree_html(root['userId'], root['id'], token, 0) + '</div>\n'
-            '</div>'
+            '<div class="sharebox">\n'
+            '<div class="card">\n'
+            '<p style="font-size:16px;margin:0 0 6px">📁 ' + esc(root.get('name')) + '</p>\n'
+            '<p class="dim" style="margin:0 0 14px">共 ' + str(total) + ' 项</p>\n'
+            '<div>' + share_tree_html(root['userId'], root['id'], token, 0) + '</div>\n'
+            '</div>\n</div>'
         )
-        self.html(page('分享文件夹', body))
+        self.html(page('分享文件夹', body, 'h'))
 
     def h_share_download(self):
         token, item_id = self.params
