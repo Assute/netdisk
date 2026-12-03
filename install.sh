@@ -318,16 +318,48 @@ nginx_style() {
   fi
 }
 
+# nginx 常装在 /usr/sbin，普通用户 PATH 里没有，sudo bash 也可能继承不到，
+# 所以除了 command -v 还要直接找常见路径
+find_nginx() {
+  local c p
+  NGINX_BIN=""
+  if p="$(command -v nginx 2>/dev/null)" && [[ -n "$p" ]]; then
+    NGINX_BIN="$p"; return 0
+  fi
+  for c in /usr/sbin/nginx /usr/local/sbin/nginx /usr/local/nginx/sbin/nginx /www/server/nginx/sbin/nginx; do
+    if [[ -x "$c" ]]; then NGINX_BIN="$c"; return 0; fi
+  done
+  return 1
+}
+
+install_nginx() {
+  if command -v apt-get >/dev/null 2>&1; then
+    run apt-get update -qq && run apt-get install -y -qq nginx
+  elif command -v dnf >/dev/null 2>&1; then
+    run dnf install -y -q nginx
+  elif command -v yum >/dev/null 2>&1; then
+    run yum install -y -q nginx
+  else
+    bad "没有可用的包管理器，装不了 nginx"
+    return 1
+  fi
+  # 有些包不会自动起服务
+  if [[ $DRY_RUN != 1 ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl enable nginx >/dev/null 2>&1 || true
+    systemctl start nginx >/dev/null 2>&1 || true
+  fi
+}
+
 # 判断 nginx 实际加载的配置里有没有我们的 server_name
 nginx_has_server() {
-  nginx -T 2>/dev/null | grep -qE "^[[:space:]]*server_name[[:space:]]+$1([[:space:]]|;)" && return 0
+  "${NGINX_BIN:-nginx}" -T 2>/dev/null | grep -qE "^[[:space:]]*server_name[[:space:]]+$1([[:space:]]|;)" && return 0
   return 1
 }
 
 # 列出所有声明了这个域名的配置文件（重复 server_name 时 nginx 只用第一个）
 server_blocks_for() {
   local domain="$1"
-  nginx -T 2>/dev/null | awk -v d="$domain" '
+  "${NGINX_BIN:-nginx}" -T 2>/dev/null | awk -v d="$domain" '
     /^# configuration file / { f = $4; sub(/:$/, "", f) }
     /^[ \t]*server_name[ \t]/ { if (index($0, d)) print f }
   ' | awk '!seen[$0]++'
@@ -368,11 +400,11 @@ ensure_loaded() {
     say "改用 /etc/nginx/conf.d/netdisk.conf"
     nginx_conf_body "$domain" > /etc/nginx/conf.d/netdisk.conf
     rm -f /etc/nginx/sites-enabled/netdisk 2>/dev/null || true
-    if ! nginx -t 2>&1 | sed 's/^/    /'; then
+    if ! "${NGINX_BIN:-nginx}" -t 2>&1 | sed 's/^/    /'; then
       bad "conf.d 版本也有语法错误"
       return 1
     fi
-    systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || true
+    systemctl reload nginx 2>/dev/null || "${NGINX_BIN:-nginx}" -s reload 2>/dev/null || true
     if nginx_has_server "$domain"; then
       good "已改用 conf.d 并加载成功"
       return 0
@@ -381,7 +413,7 @@ ensure_loaded() {
 
   bad "写了配置但 nginx 始终没加载它"
   say "当前 nginx 认到的 server_name："
-  nginx -T 2>/dev/null | grep -E '^[[:space:]]*server_name' | sed 's/^/    /' || true
+  "${NGINX_BIN:-nginx}" -T 2>/dev/null | grep -E '^[[:space:]]*server_name' | sed 's/^/    /' || true
   say "nginx.conf 里的 include："
   grep -nE '^[[:space:]]*include' /etc/nginx/nginx.conf 2>/dev/null | sed 's/^/    /' || true
   return 1
@@ -424,18 +456,30 @@ configure_nginx() {
     if ! confirm "仍然用它继续？"; then return 1; fi
   fi
 
-  if ! command -v nginx >/dev/null 2>&1; then
-    bad "没装 nginx，跳过反代"
+  if ! find_nginx; then
+    bad "没找到 nginx"
     if [[ $DRY_RUN == 1 ]]; then
-      say "（dry-run：这是将要写入的反代配置）"
+      say "（干跑：这里会询问是否安装 nginx）"
       printf '\n'
       nginx_conf_body "$domain" | sed 's/^/    /'
       printf '\n'
+      save_state "$domain"
+      return 0
     fi
-    say "可以直接访问：http://服务器IP:$PORT"
-    save_state "$domain"
-    return 0
+    if confirm "要现在安装 nginx 吗？（apt/dnf/yum）"; then
+      install_nginx || { bad "nginx 安装失败"; return 1; }
+      if ! find_nginx; then
+        bad "装完仍找不到 nginx，请手动确认路径"
+        return 1
+      fi
+      good "nginx 装好了：$NGINX_BIN（$("$NGINX_BIN" -v 2>&1 | sed 's#.*/##')）"
+    else
+      say "跳过反代，可以直接访问：http://服务器IP:$PORT"
+      save_state "$domain"
+      return 0
+    fi
   fi
+  say "nginx：$NGINX_BIN"
 
   local style; style="$(nginx_style)"
   if [[ "$style" == "none" && $DRY_RUN == 1 ]]; then
@@ -486,15 +530,15 @@ configure_nginx() {
 
   step "校验并重载 nginx"
   if [[ $DRY_RUN == 1 ]]; then
-    printf '  %s nginx -t && systemctl reload nginx\n' "$(c_dim '[dry-run]')"
+    printf '  %s "${NGINX_BIN:-nginx}" -t && systemctl reload nginx\n' "$(c_dim '[dry-run]')"
     save_state "$domain"
     return 0
   fi
-  if ! nginx -t 2>&1 | sed 's/^/    /'; then
+  if ! "${NGINX_BIN:-nginx}" -t 2>&1 | sed 's/^/    /'; then
     bad "nginx 配置有语法错误，已中止重载"
     return 1
   fi
-  systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || true
+  systemctl reload nginx 2>/dev/null || "${NGINX_BIN:-nginx}" -s reload 2>/dev/null || true
   good "nginx 已重载"
 
   # 确认这份配置真的被加载了；没加载就自动退回 conf.d
@@ -514,7 +558,7 @@ configure_nginx() {
     bad "有 $nblocks 个 server 块都在处理 $domain，nginx 只用第一个"
     printf '%s\n' "$blocks" | sed 's/^/      /'
     say "这会让 client_max_body_size、X-Forwarded-Proto 等设置不生效"
-    say "修法：把多余的那份删掉，或改它的 server_name，然后 nginx -s reload"
+    say "修法：把多余的那份删掉，或改它的 server_name，然后 "${NGINX_BIN:-nginx}" -s reload"
   fi
 
   # 上传体积自检：真发 2MB，确认没被 1MB 默认值挡住
@@ -545,7 +589,7 @@ configure_nginx() {
     else
       say "响应没有应用的头，说明还是 nginx 自己在答"
       say "  当前 nginx 认到的 server_name："
-      nginx -T 2>/dev/null | grep -E '^[[:space:]]*server_name' | sed 's/^/    /' || true
+      "${NGINX_BIN:-nginx}" -T 2>/dev/null | grep -E '^[[:space:]]*server_name' | sed 's/^/    /' || true
       say "  enabled 目录："
       ls -l /etc/nginx/sites-enabled/ 2>/dev/null | sed 's/^/    /' || true
       say "  conf.d 目录："
@@ -609,7 +653,7 @@ issue_cert() {
 
   step "申请 HTTPS 证书（$domain）"
 
-  if ! command -v nginx >/dev/null 2>&1; then
+  if ! find_nginx; then
     bad "没装 nginx，certbot --nginx 用不了"
     say "先跑菜单第 2 项配好反代"
     return 1
@@ -667,7 +711,7 @@ issue_cert() {
   if [[ "$code" == "200" ]]; then
     good "HTTPS 自检通过：https://$domain/login 返回 200"
   else
-    bad "HTTPS 自检返回 $code，检查 nginx -T 里的 ssl_certificate 路径"
+    bad "HTTPS 自检返回 $code，检查 "${NGINX_BIN:-nginx}" -T 里的 ssl_certificate 路径"
   fi
   say "证书会自动续期（systemd timer: certbot.timer）"
   return 0
@@ -701,8 +745,8 @@ show_status() {
     printf '  本机访问  http://127.0.0.1:%s/login  返回 %s\n' "$PORT" "$(c_red "$code")"
   fi
 
-  if command -v nginx >/dev/null 2>&1; then
-    printf '  nginx     %s，%s\n' "$(nginx -v 2>&1 | sed 's#.*/##')" "$(nginx_style_cn)"
+  if find_nginx; then
+    printf '  nginx     %s，%s\n' "$("${NGINX_BIN:-nginx}" -v 2>&1 | sed 's#.*/##')" "$(nginx_style_cn)"
     printf '  反向代理  %s\n' "$(proxy_state "$domain")"
     printf '  上传体积  %s\n' "$(probe_body_limit "$domain" 2>&1)"
     if [[ -n "$domain" ]]; then
@@ -793,12 +837,15 @@ diagnose() {
   done
 
   printf '\n  反向代理：%s\n' "$(proxy_state "${DOMAIN:-}")"
-  if command -v nginx >/dev/null 2>&1; then
+  if find_nginx; then
+    printf '  nginx 位置：%s\n' "$NGINX_BIN"
     local blocks nb
     blocks="$(server_blocks_for "${DOMAIN:-}")"
     nb="$(printf '%s\n' "$blocks" | grep -c . 2>/dev/null || true)"
     printf '  抢域名的 server 块：%s 个\n' "${nb:-0}"
     printf '%s\n' "$blocks" | sed 's/^/    /'
+  else
+    printf '  nginx 位置：未找到（已查 /usr/sbin /usr/local/sbin /www/server/nginx/sbin）\n'
   fi
 
   if command -v systemctl >/dev/null 2>&1; then
@@ -833,7 +880,7 @@ do_uninstall() {
   rm -f /etc/nginx/sites-enabled/netdisk /etc/nginx/sites-available/netdisk /etc/nginx/conf.d/netdisk.conf 2>/dev/null || true
   load_state
   [[ -n "${DOMAIN:-}" ]] && rm -f "/www/server/panel/vhost/nginx/${DOMAIN}.conf" 2>/dev/null || true
-  command -v nginx >/dev/null 2>&1 && { nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null; } || true
+  find_nginx && { "${NGINX_BIN:-nginx}" -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null; } || true
 
   if [[ $keep == 1 ]]; then
     say "已保留 $APP_DIR/data 和 $APP_DIR/storage"
