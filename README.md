@@ -19,35 +19,69 @@ python3 netdisk.py      # 就这一行
 - **没有数据库** —— 元数据是 `data/` 下两个 JSON，文件实体落 `storage/`，随机 ID 命名
 - **没有明文口令** —— `hashlib.scrypt` 散列，会话是 HMAC 签名的 Cookie，`HttpOnly` + `SameSite=Lax`
 
-## 一条命令安装到服务器
+## 安装到服务器
+
+三种用法，按需选。
+
+### 1. 交互菜单（推荐，会问你要装什么）
 
 ```bash
+sudo bash install.sh
+```
+
+出来一个序号菜单：
+
+```
+  [1] 安装 / 更新网盘应用（systemd 常驻）
+  [2] 配置域名反向代理（nginx）
+  [3] 申请 HTTPS 证书（Let's Encrypt）
+  [4] 查看运行状态
+  [5] 查看最近日志
+  [6] 卸载
+  [0] 退出
+```
+
+输入序号回车即可，每步都打印结果，装完回菜单可以接着配反代、申证书。已装过再跑 `1` 就是升级（保留 `data/` 和 `storage/`）。
+
+| 序号 | 做什么 | 会问你什么 |
+|---|---|---|
+| 1 | 查 python3 → 建用户 → 装文件 → 写 systemd → 启动 → 等 `/login` 能响应 | 无 |
+| 2 | 配 nginx 反代（自动识别 Debian/宝塔/conf.d 三种布局），写配置 → `nginx -t` → 重载 → 自检 | 域名 |
+| 3 | 申请证书：先校验域名解析是否指向本机，再装 certbot，跑 `certbot --nginx --redirect` | 域名、邮箱（可空） |
+| 4 | 服务是否 running、本机 `/login` 状态码、反代配置在不在、占用磁盘 | 无 |
+| 5 | `journalctl -u netdisk -n 40` | 无 |
+| 6 | 停服务、删 unit 和反代配置，问你要不要保留数据 | 两次确认 |
+
+### 2. 一行装完（不问，直接干）
+
+```bash
+# 装应用 + 配反代
 curl -fsSL https://raw.githubusercontent.com/Assute/netdisk/main/install.sh | sudo bash -s app.example.com
+
+# 装应用 + 配反代 + 申请证书
+curl -fsSL https://raw.githubusercontent.com/Assute/netdisk/main/install.sh | sudo bash -s app.example.com --cert
 ```
 
-或者在仓库里：
+在仓库里跑就是 `sudo bash install.sh app.example.com [--cert]`。
+
+### 3. 干跑（只看要做什么，不碰系统）
 
 ```bash
-sudo bash install.sh app.example.com
+bash install.sh --dry-run          # 进菜单，所有动作只打印
+bash install.sh --dry-run app.example.com   # 连反代配置内容一起打出来
 ```
 
-脚本做这些事，每步都打印结果：
+### 安装脚本会做的检查
 
-1. 检查 `python3`（没有就用 apt/dnf/yum 装，版本低于 3.7 直接报错退出）
-2. 建系统用户 `netdisk`，文件装到 `/opt/netdisk`，只放开 `data/` 和 `storage/` 可写
-3. 写 systemd 服务并启动（`Restart=always`，开机自启）
-4. 等应用真的能响应 `/login` 才继续（最多 15 秒，失败就打印 `journalctl` 提示并退出）
-5. 配 nginx 反代：Debian/Ubuntu 风格自动写 `sites-available` 并重载；**检测到宝塔面板则不动它的配置，只把该加的内容打印出来**
-6. 自检 `带 Host 头访问 127.0.0.1/login`，返回 200 才算通过
+- `python3` 存在且 ≥ 3.7（有些机器上 `python3` 是打不开商店的占位程序，脚本会逐个真跑版本检查，不行就退回 `python` 再不行才装）
+- 应用真能响应 `/login` 才继续，否则打印 `journalctl` 提示并退出
+- 反代写完先 `nginx -t`，语法错就中止重载，不会把你现有站点搞挂
+- 申请证书前先比对域名解析和本机公网 IP，不一致会提醒
+- 装了默认站点会抢 `default_server` 时，顺手移除 `sites-enabled/default`
 
 装完浏览器打开 `http://你的域名`，账号密码都是 `123456`，**登录后立刻去「账号设置」改掉**。
 
-上 HTTPS：
-
-```bash
-apt install -y certbot python3-certbot-nginx
-certbot --nginx -d app.example.com
-```
+证书续期由 `certbot.timer` 自动完成，不用管。手动续期：`certbot renew`。
 
 ## 本地运行
 
