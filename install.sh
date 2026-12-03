@@ -531,33 +531,57 @@ issue_cert() {
 }
 
 show_status() {
+  load_state
+  local domain="${DOMAIN:-}"
   step "运行状态"
+
   if [[ $DRY_RUN == 1 ]]; then
     printf '  %s systemctl status netdisk\n' "$(c_dim '[dry-run]')"
     return 0
   fi
-  if ! systemctl list-unit-files 2>/dev/null | grep -q '^netdisk.service'; then
-    bad "还没安装（没有 netdisk.service）"
+
+  if [[ ! -f /etc/systemd/system/netdisk.service ]]; then
+    bad "还没安装（没有 netdisk.service），先选 1"
     return 1
   fi
-  systemctl is-active --quiet netdisk && good "服务状态：running" || bad "服务状态：stopped"
+
+  printf '  服务      %s\n' "$(svc_state)"
+  printf '  开机自启  %s\n' "$(svc_enabled)"
+
   local code
-  code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/login" || true)"
-  [[ "$code" == "200" ]] && good "本机 /login 返回 200" || bad "本机 /login 返回 $code"
-  load_state
-  if command -v nginx >/dev/null 2>&1; then
-    local style; style="$(nginx_style)"
-    say "nginx 风格：$style"
-    if [[ -L /etc/nginx/sites-enabled/netdisk || -f /etc/nginx/conf.d/netdisk.conf \
-       || -n "${DOMAIN:-}" && -f "/www/server/panel/vhost/nginx/${DOMAIN}.conf" ]]; then
-      good "反代配置存在"
-    else
-      bad "没找到反代配置"
-    fi
+  code="$(http_code "http://127.0.0.1:$PORT/login")"
+  if [[ "$code" == "200" ]]; then
+    printf '  本机访问  http://127.0.0.1:%s/login  返回 %s\n' "$PORT" "$(c_green '200 正常')"
+  elif [[ "$code" == "000" ]]; then
+    printf '  本机访问  http://127.0.0.1:%s/login  %s\n' "$PORT" "$(c_red '连不上')"
+  else
+    printf '  本机访问  http://127.0.0.1:%s/login  返回 %s\n' "$PORT" "$(c_red "$code")"
   fi
-  [[ -n "${DOMAIN:-}" ]] && say "域名：$DOMAIN"
-  say "数据目录：$APP_DIR/data 与 $APP_DIR/storage"
-  say "已用磁盘：$(du -sh "$APP_DIR" 2>/dev/null | awk '{print $1}')"
+
+  if command -v nginx >/dev/null 2>&1; then
+    printf '  nginx     %s，%s\n' "$(nginx -v 2>&1 | sed 's#.*/##')" "$(nginx_style_cn)"
+    printf '  反向代理  %s\n' "$(proxy_state "$domain")"
+  else
+    printf '  nginx     %s\n' "$(c_dim '未安装')"
+  fi
+
+  if [[ -n "$domain" ]]; then
+    printf '  域名      %s\n' "$domain"
+    printf '  证书      %s\n' "$(cert_state "$domain")"
+    local hcode; hcode="$(http_code "https://$domain/login")"
+    if [[ "$hcode" == "200" ]]; then
+      printf '  外网 HTTPS https://%s/login  返回 %s\n' "$domain" "$(c_green '200 正常')"
+    else
+      printf '  外网 HTTPS https://%s/login  %s\n' "$domain" "$(c_dim "未启用或返回 $hcode")"
+    fi
+  else
+    printf '  域名      %s\n' "$(c_dim '未设置')"
+  fi
+
+  printf '  安装目录  %s\n' "$APP_DIR"
+  printf '  占用磁盘  %s\n' "$(data_size)"
+  printf '  构成      数据 %s，文件 %s\n' "$(du -sh "$APP_DIR/data" 2>/dev/null | awk '{print $1}')" \
+                            "$(du -sh "$APP_DIR/storage" 2>/dev/null | awk '{print $1}')"
   return 0
 }
 
@@ -604,22 +628,162 @@ do_uninstall() {
   return 0
 }
 
+# 显示宽度：ASCII 算 1，中文算 2（printf 的 %-Ns 按字节算，中文会错位）
+disp_width() {
+  local s="$1" w=0 i c
+  for (( i = 0; i < ${#s}; i++ )); do
+    c="${s:i:1}"
+    case "$c" in
+      [!-~]*) w=$((w + 2)) ;;
+      *)      w=$((w + 1)) ;;
+    esac
+  done
+  printf '%d' "$w"
+}
+
+# label <文字> [目标宽度]  —— 目前未使用，留作以后需要动态对齐时用
+label() {
+  local s="$1" target="${2:-10}" w pad
+  w="$(disp_width "$s")"
+  pad=$((target - w))
+  (( pad < 0 )) && pad=0
+  printf '%s%*s' "$s" "$pad" ''
+}
+
+svc_state() {
+  if [[ ! -f /etc/systemd/system/netdisk.service ]]; then
+    printf '未安装'
+    return
+  fi
+  if [[ $DRY_RUN == 1 ]]; then
+    printf '（干跑不查询）'
+    return
+  fi
+  local st pid
+  st="$(systemctl is-active netdisk 2>/dev/null || echo unknown)"
+  pid="$(systemctl show -p MainPID --value netdisk 2>/dev/null || echo 0)"
+  case "$st" in
+    active)   printf '%s' "$(c_green "运行中（进程 $pid）")" ;;
+    inactive) printf '%s' "$(c_red '已停止')" ;;
+    failed)   printf '%s' "$(c_red '启动失败')" ;;
+    activating) printf '正在启动…' ;;
+    *)        printf '%s' "$(c_red "状态未知（$st）")" ;;
+  esac
+}
+
+svc_enabled() {
+  local e
+  e="$(systemctl is-enabled netdisk 2>/dev/null || echo unknown)"
+  case "$e" in
+    enabled)  printf '%s' "$(c_green '已启用')" ;;
+    disabled) printf '未启用' ;;
+    *)        printf '未知' ;;
+  esac
+}
+
+nginx_style_cn() {
+  case "$(nginx_style)" in
+    debian) printf 'Debian 布局（sites-enabled）' ;;
+    baota)  printf '宝塔面板（vhost）' ;;
+    confd)  printf 'conf.d 布局' ;;
+    *)      printf '未找到配置目录' ;;
+  esac
+}
+
+http_code() {
+  local url="$1"; shift
+  if [[ $DRY_RUN == 1 ]]; then printf '%s' '—'; return; fi
+  local code
+  code="$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$@" "$url" 2>/dev/null || true)"
+  printf '%s' "${code:-000}"
+}
+
+proxy_state() {
+  local domain="$1"
+  if [[ ! -f /etc/systemd/system/netdisk.service && -z "$domain" ]]; then
+    printf '未配置'
+    return
+  fi
+  local found=""
+  [[ -f /etc/nginx/sites-enabled/netdisk ]] && found="/etc/nginx/sites-enabled/netdisk"
+  [[ -z "$found" && -f /etc/nginx/conf.d/netdisk.conf ]] && found="/etc/nginx/conf.d/netdisk.conf"
+  [[ -z "$found" && -n "$domain" && -f "/www/server/panel/vhost/nginx/$domain.conf" ]] && found="宝塔 vhost"
+  if [[ -z "$found" ]]; then
+    printf '未配置'
+    return
+  fi
+  if [[ -n "$domain" ]]; then
+    local code; code="$(http_code "http://127.0.0.1/login" -H "Host: $domain")"
+    if [[ "$code" == "200" ]]; then
+      printf '%s' "$(c_green "已生效")"
+    else
+      printf '%s' "$(c_red "配置在但返回 $code")"
+    fi
+  else
+    printf '已配置（未记录域名）'
+  fi
+}
+
+cert_state() {
+  local domain="$1"
+  if [[ -z "$domain" ]]; then
+    printf '无域名'
+    return
+  fi
+  local f="/etc/letsencrypt/live/$domain/cert.pem"
+  if [[ ! -f "$f" ]]; then
+    printf '未申请'
+    return
+  fi
+  local end=""
+  command -v openssl >/dev/null 2>&1 && end="$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2)"
+  if [[ -n "$end" ]]; then
+    printf '%s' "$(c_green "已签发") 到期 $end"
+  else
+    printf '%s' "$(c_green '已签发')"
+  fi
+}
+
+data_size() {
+  [[ $DRY_RUN == 1 ]] && { printf '%s' '—'; return; }
+  if [[ -d "$APP_DIR" ]]; then
+    du -sh "$APP_DIR" 2>/dev/null | awk '{print $1}'
+  else
+    printf '未安装'
+  fi
+}
+
 # ---------- 菜单 ----------
 
 banner() {
+  load_state
+  local domain="${DOMAIN:-}"
   printf '\n'
   printf '  %s\n' "$(c_green '极简网盘 · 安装器')"
   printf '  %s\n' "$(c_dim '零依赖 · Python 标准库 · 不需要 node')"
-  load_state
-  if [[ -n "${DOMAIN:-}" ]]; then
-    printf '  当前域名：%s\n' "$DOMAIN"
-  fi
-  if [[ -f /etc/systemd/system/netdisk.service ]]; then
-    local st; st="$(systemctl is-active netdisk 2>/dev/null || echo unknown)"
-    printf '  当前服务：%s\n' "$st"
+  printf '\n'
+  printf '  服务    %s\n' "$(svc_state)"
+  if [[ $DRY_RUN == 1 ]]; then
+    printf '  本机    %s\n' "http://127.0.0.1:$PORT/login（干跑不探测）"
   else
-    printf '  当前服务：%s\n' "$(c_dim '未安装')"
+    local code; code="$(http_code "http://127.0.0.1:$PORT/login")"
+    if [[ "$code" == "200" ]]; then
+      printf '  本机    %s\n' "http://127.0.0.1:$PORT/login  $(c_green '正常')"
+    elif [[ "$code" == "000" ]]; then
+      printf '  本机    %s\n' "http://127.0.0.1:$PORT/login  $(c_red '连不上')"
+    else
+      printf '  本机    %s\n' "http://127.0.0.1:$PORT/login  返回 $(c_red "$code")"
+    fi
   fi
+  if [[ -n "$domain" ]]; then
+    printf '  域名    %s\n' "$domain"
+    printf '  反向代理 %s\n' "$(proxy_state "$domain")"
+    printf '  证书    %s\n' "$(cert_state "$domain")"
+  else
+    printf '  域名    %s\n' "$(c_dim '未设置（选 2 配置）')"
+    printf '  反向代理 %s\n' "$(proxy_state '')"
+  fi
+  printf '  占用磁盘 %s\n' "$(data_size)"
   printf '\n'
 }
 
