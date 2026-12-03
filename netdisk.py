@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # ---------- 配置 ----------
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = '1.8.2'
+VERSION = '1.9.0'
 START_TIME = time.time()
 DATA_DIR = os.path.join(ROOT, 'data')
 STORE_DIR = os.path.join(ROOT, 'storage')
@@ -735,9 +735,8 @@ DRIVE_JS = r"""
     closeAll();
   });
 
-  // 默认一次请求把所有文件发完；只有被 413 挡住时才自动折半重试。
-  // 上限和后端 MAX_SIZE 对齐（2GB），所以大多数情况就是"几个文件一起传"。
-  var BATCH_MAX = 2 * 1024 * 1024 * 1024;
+  // 每个文件单独一个请求，并发上传：三个文件同时走，进度条同时动。
+  var CONCURRENCY = 3;
 
   function reload(){ location.href = '/drive' + (parent ? '?p=' + encodeURIComponent(parent) : ''); }
 
@@ -745,121 +744,94 @@ DRIVE_JS = r"""
     if (busy || !queue.length) return;
 
     var items = queue.slice();
-    var batches = [];
-    var cur = [];
-    var curSize = 0;
-    items.forEach(function(it){
-      if (cur.length && curSize + it.file.size > BATCH_MAX) { batches.push(cur); cur = []; curSize = 0; }
-      cur.push(it);
-      curSize += it.file.size;
-    });
-    if (cur.length) batches.push(cur);
-
     busy = true;
     items.forEach(function(it){ it.pct = 0; it.state = 'waiting'; paint(it); });
     render();
-    hint.textContent = '准备上传 ' + items.length + ' 个文件';
 
-    var bi = 0;
+    var totalBytes = items.reduce(function(s, it){ return s + (it.file.size || 0); }, 0);
+    var idx = 0, active = 0, finished = 0, doneCount = 0, failCount = 0;
 
-    function markBatch(state){
-      batches[bi].forEach(function(it){ it.state = state; paint(it); });
+    function overall(){
+      if (!totalBytes) return 0;
+      var loaded = items.reduce(function(s, it){
+        if (it.state === 'done') return s + (it.file.size || 0);
+        return s + (it.file.size || 0) * (it.pct || 0);
+      }, 0);
+      return Math.round(loaded / totalBytes * 100);
     }
 
-    function step(){
-      if (bi >= batches.length) {
-        busy = false;
-        render();
-        var bad = queue.filter(function(it){ return it.state === 'fail'; });
-        if (bad.length) {
-          hint.textContent = '有 ' + bad.length + ' 个失败';
-          setTimeout(reload, 2600);
-        } else {
-          hint.textContent = '完成，正在刷新…';
-          reload();
-        }
-        return;
+    function updateHint(){
+      var t = '上传中 ' + overall() + '%（' + doneCount + '/' + items.length + ' 个完成';
+      if (failCount) t += '，' + failCount + ' 个失败';
+      hint.textContent = t + '）';
+    }
+
+    function finish(){
+      busy = false;
+      render();
+      if (failCount) {
+        hint.textContent = '有 ' + failCount + ' 个失败';
+        setTimeout(reload, 2600);
+      } else {
+        hint.textContent = '完成，正在刷新…';
+        reload();
       }
+    }
 
-      var batch = batches[bi];
-      hint.textContent = batches.length > 1
-        ? '第 ' + (bi + 1) + '/' + batches.length + ' 批'
-        : '上传中 0%';
-
-      // 一个请求里多个文件时浏览器只给整体字节数；
-      // 这里按每个文件占请求体的字节区间换算成各自的进度。
-      var bounds = [];
-      var acc = 0;
-      batch.forEach(function(it){
-        bounds.push({ it: it, from: acc, to: acc + (it.file.size || 1) });
-        acc += (it.file.size || 1);
-      });
-
-      batch.forEach(function(it){ it.state = 'uploading'; it.pct = 0; paint(it); });
-
+    function uploadOne(it, cb){
+      it.state = 'uploading';
+      paint(it);
       var fd = new FormData();
       fd.append('p', parent);
-      batch.forEach(function(it){ fd.append('files', it.file, it.file.name); });
+      fd.append('files', it.file, it.file.name);
 
       var xhr = new XMLHttpRequest();
       xhr.open('POST', '/upload');
 
+      // 单文件单请求时浏览器给的就是这个文件的真实字节数，进度是真的
       xhr.upload.addEventListener('progress', function(e){
         if (!e.lengthComputable) return;
-        bounds.forEach(function(b){
-          var p = (e.loaded - b.from) / (b.to - b.from);
-          b.it.pct = Math.max(0, Math.min(1, p));
-          paint(b.it);
-        });
-        var overall = Math.round((e.loaded / e.total) * 100);
-        hint.textContent = batches.length > 1
-          ? '第 ' + (bi + 1) + '/' + batches.length + ' 批 ' + overall + '%'
-          : '上传中 ' + overall + '%';
+        it.pct = Math.max(0, Math.min(1, e.loaded / e.total));
+        paint(it);
+        updateHint();
       });
 
       xhr.addEventListener('load', function(){
-        if (xhr.status >= 200 && xhr.status < 400) {
-          batch.forEach(function(it){ it.pct = 1; it.state = 'done'; paint(it); });
-          bi += 1;
-          return step();
-        }
+        if (xhr.status >= 200 && xhr.status < 400) return cb(true);
         if (xhr.status === 413) {
-          // 整批被拒：多半是反代/CDN 卡了单请求体积。折半重发，别让整批直接失败。
-          if (batch.length > 1) {
-            var mid = Math.ceil(batch.length / 2);
-            batches.splice(bi, 1, batch.slice(0, mid), batch.slice(mid));
-            batch.forEach(function(it){ it.pct = 0; it.state = 'waiting'; paint(it); });
-            hint.textContent = '单请求体积超限，自动拆成 ' + batches.length + ' 批重试…';
-            return step();
-          }
-          markBatch('fail');
-          busy = false;
-          render();
-          hint.textContent = '上传失败（413）：单个文件就超过服务器允许的大小，检查 nginx 的 client_max_body_size';
-          return;
+          hint.textContent = '「' + it.file.name + '」超出服务器允许的体积（检查 nginx 的 client_max_body_size）';
+          return cb(false);
         }
         if (xhr.status === 401 || xhr.status === 302) {
-          markBatch('fail');
-          busy = false;
-          render();
           hint.textContent = '登录已过期，请重新登录';
-          return;
+          return cb(false);
         }
-        markBatch('fail');
-        bi += 1;
-        step();
+        return cb(false);
       });
 
-      xhr.addEventListener('error', function(){
-        markBatch('fail');
-        bi += 1;
-        step();
-      });
-
+      xhr.addEventListener('error', function(){ cb(false); });
       xhr.send(fd);
     }
 
-    step();
+    // 保持 CONCURRENCY 条同时在跑，先完成的那条接着拿下一个
+    function pump(){
+      while (active < CONCURRENCY && idx < items.length) {
+        var it = items[idx++];
+        active += 1;
+        uploadOne(it, function(ok){
+          active -= 1;
+          finished += 1;
+          if (ok) { doneCount += 1; it.pct = 1; it.state = 'done'; paint(it); }
+          else { failCount += 1; it.state = 'fail'; paint(it); }
+          updateHint();
+          if (finished >= items.length) finish();
+          else pump();
+        });
+      }
+    }
+
+    updateHint();
+    pump();
   });
 })();"""
 
