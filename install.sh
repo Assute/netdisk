@@ -312,7 +312,7 @@ server {
     listen [::]:80;
     server_name $domain;
 
-    client_max_body_size 512m;
+    client_max_body_size 2g;
     client_body_timeout 300s;
 
     location / {

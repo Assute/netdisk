@@ -108,7 +108,7 @@ python3 netdisk.py
 
 ```bash
 PORT=8080 python3 netdisk.py            # 换端口
-MAX_SIZE=1048576 python3 netdisk.py     # 单文件上限（字节），默认 512MB
+MAX_SIZE=1048576 python3 netdisk.py     # 单文件上限（字节），默认 2GB
 SESSION_SECRET=xxxx python3 netdisk.py  # 固定会话签名密钥，否则每次启动随机
 ```
 
@@ -170,7 +170,7 @@ SESSION_SECRET=xxxx python3 netdisk.py  # 固定会话签名密钥，否则每�
 - **会话** — 进程内 dict，Cookie 是 `sid.HMAC-SHA256(sid)`；先比签名再查表，篡改 sid 直接无效。7 天过期。
 - **文件名** — 自己解析 `Content-Disposition`，支持 RFC 5987 的 `filename*=UTF-8''...`，中文名不乱码；下载响应同时给 ASCII 兜底和 `filename*=UTF-8''` 两个字段。
 - **反代适配** — 读 `X-Forwarded-Proto` / `X-Forwarded-Host`，配好 HTTPS 后页面里的分享链接自动是 `https://`。
-- **上限与清理** — 单文件 512MB、单次 20 个，超限 413，并把已写了一半的文件连句柄一起清掉。
+- **上限与清理** — 单文件 2GB、单次 20 个，超限 413，并把已写了一半的文件连句柄一起清掉。
 - **数据文件损坏** — `data/*.json` 解析失败时直接报错退出，不当空库重建；同时容忍 BOM。
 
 ## 反代常见症状对照
@@ -180,7 +180,7 @@ SESSION_SECRET=xxxx python3 netdisk.py  # 固定会话签名密钥，否则每�
 | `Welcome to nginx!` 默认页 | 请求没进你的 server 块，落到 `default_server` | 检查 `server_name`；`ls -l /etc/nginx/sites-enabled/`；删掉 `sites-enabled/default`；`nginx -t && systemctl reload nginx` |
 | 任意路径都 `404` 且页面带 `<hr><center>nginx</center>` | 同上，还是 nginx 自己在答 | 正常响应会带 `X-Frame-Options: SAMEORIGIN`，没这个头就是没到应用 |
 | `502 Bad Gateway` | nginx 通了但应用没起 | `systemctl status netdisk` / `journalctl -u netdisk -n 50` |
-| 小文件能传，大文件 `413` | nginx 默认 `client_max_body_size 1m` | 配置里加 `client_max_body_size 512m;` |
+| 小文件能传，大文件 `413` | nginx 默认 `client_max_body_size 1m` | 配置里加 `client_max_body_size 2g;` |
 | 上传到一半断 | `proxy_read_timeout` / `proxy_send_timeout` 太短 | 都开到 300s，并加 `proxy_request_buffering off;` |
 | 分享链接是 `http://` 但站点是 HTTPS | 没传 `X-Forwarded-Proto` | 反代加 `proxy_set_header X-Forwarded-Proto $scheme;` |
 
@@ -189,7 +189,7 @@ SESSION_SECRET=xxxx python3 netdisk.py  # 固定会话签名密钥，否则每�
 宝塔生成的站点配置里**没有 `client_max_body_size`**。进「网站 → 设置 → 配置文件」，在 `server { }` 里加：
 
 ```nginx
-client_max_body_size 512m;
+client_max_body_size 2g;
 client_body_timeout 300s;
 ```
 

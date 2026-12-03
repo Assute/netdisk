@@ -30,7 +30,7 @@ FILES_FILE = os.path.join(DATA_DIR, 'files.json')
 
 PORT = int(os.environ.get('PORT') or 3800)
 ACCOUNT = ('123456', '123456')          # 首次启动写入，只存散列
-MAX_SIZE = int(os.environ.get('MAX_SIZE') or 512 * 1024 * 1024)
+MAX_SIZE = int(os.environ.get('MAX_SIZE') or 2 * 1024 * 1024 * 1024)
 MAX_FILES = 20
 FORM_LIMIT = 256 * 1024
 SESSION_TTL = 7 * 24 * 3600
@@ -676,9 +676,9 @@ DRIVE_JS = r"""
     closeAll();
   });
 
-  // 按体积分批：装得下就一次请求发多个文件，超过单请求上限才拆。
-  // 90MB 是为了避开常见 CDN/反代对单请求 100MB 级的硬限制。
-  var BATCH_MAX = 90 * 1024 * 1024;
+  // 默认一次请求把所有文件发完；只有被 413 挡住时才自动折半重试。
+  // 上限和后端 MAX_SIZE 对齐（2GB），所以大多数情况就是"几个文件一起传"。
+  var BATCH_MAX = 2 * 1024 * 1024 * 1024;
 
   function reload(){ location.href = '/drive' + (parent ? '?p=' + encodeURIComponent(parent) : ''); }
 
@@ -765,10 +765,18 @@ DRIVE_JS = r"""
           return step();
         }
         if (xhr.status === 413) {
+          // 整批被拒：多半是反代/CDN 卡了单请求体积。折半重发，别让整批直接失败。
+          if (batch.length > 1) {
+            var mid = Math.ceil(batch.length / 2);
+            batches.splice(bi, 1, batch.slice(0, mid), batch.slice(mid));
+            batch.forEach(function(it){ it.pct = 0; it.state = 'waiting'; paint(it); });
+            hint.textContent = '单请求体积超限，自动拆成 ' + batches.length + ' 批重试…';
+            return step();
+          }
           markBatch('fail');
           busy = false;
           render();
-          hint.textContent = '上传失败（413）：超过服务器允许的大小，检查 nginx 的 client_max_body_size';
+          hint.textContent = '上传失败（413）：单个文件就超过服务器允许的大小，检查 nginx 的 client_max_body_size';
           return;
         }
         if (xhr.status === 401 || xhr.status === 302) {
