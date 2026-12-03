@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # ---------- 配置 ----------
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = '1.8.1'
+VERSION = '1.8.2'
 START_TIME = time.time()
 DATA_DIR = os.path.join(ROOT, 'data')
 STORE_DIR = os.path.join(ROOT, 'storage')
@@ -469,7 +469,8 @@ tbody tr:hover{background:#fafbfd}
 .tree li{padding:6px 0}
 .wrap.h{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px}
 .sharebox{width:100%;max-width:560px}
-.sharebox .card{box-shadow:0 6px 24px rgba(16,24,40,.07)}
+.sharebox .card{padding:40px 28px;min-height:280px;display:flex;flex-direction:column;justify-content:center;
+  box-shadow:0 6px 24px rgba(16,24,40,.07)}
 .loginbox{width:100%;max-width:380px}
 .loginbox h1{font-size:20px;margin:0 0 20px;text-align:center;font-weight:600;letter-spacing:4px}
 .loginbox .card{padding:26px 24px;box-shadow:0 6px 24px rgba(16,24,40,.07)}
