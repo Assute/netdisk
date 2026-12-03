@@ -160,6 +160,33 @@ cd /opt/netdisk && sudo node server.js     # 先手动跑通，确认 3800 在�
 
 确认能起来之后，再照 `deploy/netdisk.service` 和 `deploy/nginx.conf` 里的内容抄到对应位置。
 
+### 用宝塔面板的情况
+
+宝塔生成的站点配置里**没有 `client_max_body_size`**，nginx 默认只有 1MB，所以超过 1MB 的上传一律 413。进「网站 → 设置 → 配置文件」，在 `server { }` 里补这几行：
+
+```nginx
+client_max_body_size 512m;      # 必须，否则 >1MB 上传直接 413
+client_body_timeout 300s;
+```
+
+再在 `location / { }` 里补这几行：
+
+```nginx
+proxy_set_header X-Forwarded-Proto $scheme;   # 否则 HTTPS 下分享链接显示 http://
+proxy_set_header X-Forwarded-Host  $host;
+proxy_request_buffering off;                  # 上传边收边转，不在 nginx 落临时文件
+proxy_send_timeout 300s;                      # 宝塔默认 30s，大文件容易断
+```
+
+保存后宝塔会自动 reload，或者手动 `nginx -t && nginx -s reload`。
+
+改完可以这样验证（返回 `413` 就是没生效，返回 `401` 或 `302` 就是通了）：
+
+```bash
+head -c 3000000 /dev/zero > /tmp/3mb.bin
+curl -s -o /dev/null -w '%{http_code}\n' -X POST --data-binary @/tmp/3mb.bin https://你的域名/login
+```
+
 ## 已知边界
 
 - 会话与元数据在内存 + JSON 文件，单进程；多实例要换 Redis 会话与数据库。

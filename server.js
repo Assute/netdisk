@@ -627,39 +627,100 @@ const DRIVE_JS = `
     closeAll();
   });
 
+  // 按体积自动分组上传：装得下就一次请求全发（一次传多个文件），
+  // 超过单请求上限才拆开。上限默认 90MB —— 常见 CDN/反代对单请求有 100MB 级限制。
   goBtn.addEventListener('click', function(){
-    if (!queue.length) return;
-    var fd = new FormData();
-    fd.append('p', parent);
-    queue.forEach(function(f){ fd.append('files', f, f.name); });
+    var pick = queue.slice();
+    if (!pick.length) return;
+
+    var BATCH_MAX = 90 * 1024 * 1024;
+    var batches = [];
+    var cur = [];
+    var curSize = 0;
+    pick.forEach(function(f){
+      if (cur.length && curSize + f.size > BATCH_MAX) {
+        batches.push(cur);
+        cur = [];
+        curSize = 0;
+      }
+      cur.push(f);
+      curSize += f.size;
+    });
+    if (cur.length) batches.push(cur);
+
+    var totalBytes = pick.reduce(function(s, f){ return s + f.size; }, 0) || 1;
+    var doneBytes = 0;
+    var bi = 0;
+    var failed = [];
+
+    function reload() { location.href = '/drive' + (parent ? '?p=' + encodeURIComponent(parent) : ''); }
 
     goBtn.disabled = true;
     prog.classList.add('on');
-    hint.textContent = '上传中 0%';
+    bar.style.width = '0%';
 
-    var xhr = new XMLHttpRequest();
-    xhr.open('POST', '/upload');
-    xhr.upload.addEventListener('progress', function(e){
-      if (!e.lengthComputable) return;
-      var pct = Math.round(e.loaded / e.total * 100);
-      bar.style.width = pct + '%';
-      hint.textContent = '上传中 ' + pct + '%';
-    });
-    xhr.addEventListener('load', function(){
-      if (xhr.status >= 200 && xhr.status < 400) {
-        bar.style.width = '100%';
-        hint.textContent = '完成，正在刷新…';
-        location.href = '/drive' + (parent ? '?p=' + encodeURIComponent(parent) : '');
-      } else {
-        hint.textContent = '上传失败（' + xhr.status + '）';
-        goBtn.disabled = false;
+    function step(){
+      if (bi >= batches.length) {
+        if (failed.length) {
+          hint.textContent = '有 ' + failed.length + ' 个失败：' + failed.join('、');
+          goBtn.disabled = false;
+          setTimeout(reload, 2500);
+        } else {
+          bar.style.width = '100%';
+          hint.textContent = '完成，正在刷新…';
+          reload();
+        }
+        return;
       }
-    });
-    xhr.addEventListener('error', function(){
-      hint.textContent = '网络错误，上传失败';
-      goBtn.disabled = false;
-    });
-    xhr.send(fd);
+
+      var batch = batches[bi];
+      var baseBytes = doneBytes;
+      var label = batches.length > 1 ? '（第 ' + (bi + 1) + '/' + batches.length + ' 批，' + batch.length + ' 个文件）' : '';
+      hint.textContent = '上传中 ' + label;
+
+      var fd = new FormData();
+      fd.append('p', parent);
+      batch.forEach(function(f){ fd.append('files', f, f.name); });
+
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', '/upload');
+      xhr.upload.addEventListener('progress', function(e){
+        if (!e.lengthComputable) return;
+        var overall = (baseBytes + e.loaded) / totalBytes;
+        bar.style.width = Math.round(overall * 100) + '%';
+        hint.textContent = '上传中 ' + Math.round(overall * 100) + '%' + label;
+      });
+      xhr.addEventListener('load', function(){
+        if (xhr.status >= 200 && xhr.status < 400) {
+          doneBytes = baseBytes + batch.reduce(function(s, f){ return s + f.size; }, 0);
+          bi += 1;
+          return step();
+        }
+        if (xhr.status === 413) {
+          hint.textContent = '上传失败（413）：超过服务器允许的上传大小，检查 nginx 的 client_max_body_size';
+          failed = batch.map(function(f){ return f.name; });
+          goBtn.disabled = false;
+          return;
+        }
+        if (xhr.status === 401 || xhr.status === 302) {
+          hint.textContent = '登录已过期，请重新登录';
+          goBtn.disabled = false;
+          return;
+        }
+        failed = batch.map(function(f){ return f.name + '（' + xhr.status + '）'; });
+        doneBytes = baseBytes;
+        bi += 1;
+        step();
+      });
+      xhr.addEventListener('error', function(){
+        failed = batch.map(function(f){ return f.name + '（网络错误）'; });
+        bi += 1;
+        step();
+      });
+      xhr.send(fd);
+    }
+
+    step();
   });
 })();
 `;
