@@ -18,7 +18,7 @@ const FILES_FILE = path.join(DATA_DIR, 'files.json');
 const PORT = Number(process.env.PORT || 3800);
 
 // 账号密码：首次启动时写进 data/users.json（存 bcrypt 散列，不存明文）
-const ACCOUNT = { username: '苏锦', password: '123456' };
+const ACCOUNT = { username: '123456', password: '123456' };
 const MAX_SIZE = 512 * 1024 * 1024; // 单文件上限 512MB
 
 const state = { users: [], files: [] };

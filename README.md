@@ -35,7 +35,7 @@ node server.js
 
 打开 http://127.0.0.1:3800
 
-- 账号：`苏锦`
+- 账号：`123456`
 - 密码：`123456`
 
 默认端口 3800。换端口：`$env:PORT=8080; node server.js`
@@ -49,7 +49,7 @@ node server.js
 | `data/files.json` | 文件/文件夹元数据（含分享 token） |
 | `storage/` | 文件实体，落盘名是随机 UUID，不用原文件名 |
 
-首次启动自动创建 `data/users.json` 并写入 `苏锦` 的散列。想改密码就删掉该文件重启，改 `server.js` 顶部的 `ACCOUNT` 常量。
+首次启动自动创建 `data/users.json` 并写入 `123456` 的散列。想换账号密码就删掉该文件重启，改 `server.js` 顶部的 `ACCOUNT` 常量。
 
 ## 界面
 
