@@ -776,6 +776,7 @@ show_status() {
 
   printf '  安装目录  %s\n' "$APP_DIR"
   printf '  占用磁盘  %s\n' "$(data_size)"
+  printf '  磁盘剩余  %s\n' "$(df -h "$APP_DIR" 2>/dev/null | awk 'NR==2{print $4"（已用 "$5"）"}')"
   printf '  构成      数据 %s，文件 %s\n' "$(du -sh "$APP_DIR/data" 2>/dev/null | awk '{print $1}')" \
                             "$(du -sh "$APP_DIR/storage" 2>/dev/null | awk '{print $1}')"
   return 0

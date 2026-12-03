@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -23,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # ---------- 配置 ----------
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = '1.9.0'
+VERSION = '1.10.0'
 START_TIME = time.time()
 DATA_DIR = os.path.join(ROOT, 'data')
 STORE_DIR = os.path.join(ROOT, 'storage')
@@ -185,13 +186,33 @@ def esc(v):
 def fmt_size(n):
     if n is None:
         return '-'
-    units = ['B', 'KB', 'MB', 'GB']
+    units = ['B', 'KB', 'MB', 'GB', 'TB']
     v = float(n)
     i = 0
     while v >= 1024 and i < len(units) - 1:
         v /= 1024.0
         i += 1
     return ('%d %s' % (int(v), units[i])) if i == 0 else ('%.1f %s' % (v, units[i]))
+
+
+def disk_space():
+    """存储目录所在分区的空间情况"""
+    try:
+        u = shutil.disk_usage(STORE_DIR)
+        return {'total': u.total, 'used': u.used, 'free': u.free}
+    except OSError:
+        return None
+
+
+def user_used_bytes(uid):
+    total = 0
+    for f in FILES:
+        if f.get('userId') == uid and f.get('type') == 'file':
+            try:
+                total += int(f.get('size') or 0)
+            except (TypeError, ValueError):
+                pass
+    return total
 
 
 def now_iso():
@@ -471,6 +492,15 @@ tbody tr:hover{background:#fafbfd}
 .sharebox{width:100%;max-width:560px}
 .sharebox .card{padding:40px 28px;min-height:280px;display:flex;flex-direction:column;justify-content:center;
   box-shadow:0 6px 24px rgba(16,24,40,.07)}
+.quota{margin:0 0 16px}
+.qbar{height:6px;background:var(--ghost);border-radius:99px;overflow:hidden;margin-bottom:7px}
+.qbar i{display:block;height:100%;background:var(--acc);border-radius:99px;transition:width .3s}
+.qtext{color:var(--dim);font-size:13px}
+.qtext b{color:var(--txt);font-weight:600}
+.lbl{display:block;color:var(--dim);font-size:12px;margin:0 0 6px}
+.linkrow{display:flex;gap:8px;margin:0 0 14px}
+.linkrow input{flex:1;min-width:0}
+.linkrow button{white-space:nowrap}
 .loginbox{width:100%;max-width:380px}
 .loginbox h1{font-size:20px;margin:0 0 20px;text-align:center;font-weight:600;letter-spacing:4px}
 .loginbox .card{padding:26px 24px;box-shadow:0 6px 24px rgba(16,24,40,.07)}
@@ -574,8 +604,27 @@ DRIVE_JS = r"""
 
   var mShare = document.getElementById('m-share');
   var shareUrl = document.getElementById('share-url');
+  var shareDirect = document.getElementById('share-direct');
   var shareName = document.getElementById('share-name');
-  var copyBtn = document.getElementById('do-copy');
+  var directWrap = document.getElementById('direct-wrap');
+
+  function copyText(text, btn){
+    var label = btn.getAttribute('data-label') || btn.textContent;
+    if (!btn.getAttribute('data-label')) btn.setAttribute('data-label', label);
+    var done = function(){
+      btn.textContent = '已复制';
+      setTimeout(function(){ btn.textContent = label; }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function(){
+        try { document.execCommand('copy'); } catch (e) {}
+        done();
+      });
+    } else {
+      try { document.execCommand('copy'); } catch (e) {}
+      done();
+    }
+  }
 
   function open(m){ m.classList.add('on'); }
   function closeAll(){
@@ -600,7 +649,13 @@ DRIVE_JS = r"""
           if (!d || !d.url) return;
           if (shareName) shareName.textContent = d.name || '';
           shareUrl.value = d.url;
-          if (copyBtn) copyBtn.textContent = '复制链接';
+          if (d.direct) {
+            shareDirect.value = d.direct;
+            if (directWrap) directWrap.style.display = '';
+          } else {
+            shareDirect.value = '';
+            if (directWrap) directWrap.style.display = 'none';
+          }
           open(mShare);
           shareUrl.select();
         })
@@ -608,26 +663,14 @@ DRIVE_JS = r"""
     });
   });
 
-  if (copyBtn) {
-    copyBtn.addEventListener('click', function(){
-      var done = function(){
-        copyBtn.textContent = '已复制';
-        setTimeout(function(){ copyBtn.textContent = '复制链接'; }, 1400);
-      };
-      var text = shareUrl.value;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, function(){
-          shareUrl.select();
-          try { document.execCommand('copy'); } catch (e) {}
-          done();
-        });
-      } else {
-        shareUrl.select();
-        try { document.execCommand('copy'); } catch (e) {}
-        done();
-      }
+  Array.prototype.forEach.call(document.querySelectorAll('.copy'), function(btn){
+    btn.addEventListener('click', function(){
+      var input = document.getElementById(btn.getAttribute('data-for'));
+      if (!input) return;
+      input.select();
+      copyText(input.value, btn);
     });
-  }
+  });
 
   document.getElementById('btn-folder').addEventListener('click', function(){
     open(mFolder);
@@ -876,12 +919,26 @@ def drive_html(handler, sess, p, share_token, ok_flag):
 
     notice = '<div class="banner">账号设置已保存（账号或密码已更新）</div>' if ok_flag else ''
 
+    # 空间：当前账号已用 + 磁盘剩余
+    used_bytes = user_used_bytes(uid)
+    dsk = disk_space()
+    if dsk:
+        pct = 0 if dsk['total'] <= 0 else min(100, int(round(dsk['used'] * 100.0 / dsk['total'])))
+        space_html = (
+            '<div class="quota">\n'
+            '<div class="qbar"><i style="width:%d%%"></i></div>\n'
+            '<div class="qtext">我的文件 <b>%s</b>　·　磁盘已用 %d%%（剩余 <b>%s</b> / 总共 %s）</div>\n'
+            '</div>\n'
+        ) % (pct, fmt_size(used_bytes), pct, fmt_size(dsk['free']), fmt_size(dsk['total']))
+    else:
+        space_html = '<div class="quota"><div class="qtext">我的文件 <b>%s</b></div></div>\n' % fmt_size(used_bytes)
+
     body = (
         '<div class="top"><h1>我的网盘</h1><span class="dim">' + esc(sess['data'].get('uname')) + '</span>'
         '<span class="sp"></span>\n'
         '<a class="dim" href="/account">账号设置</a><span class="dim">·</span>'
         '<a class="dim" href="/logout">退出登录</a></div>\n'
-        + notice +
+        + notice + space_html +
         '<input type="hidden" id="cur-p" value="' + esc(p) + '">\n'
         '<div class="card">\n'
         '<div class="head">\n'
@@ -908,14 +965,16 @@ def drive_html(handler, sess, p, share_token, ok_flag):
         '<button type="button" class="ghost" data-close>关闭</button>\n'
         '<button type="button" id="do-upload" disabled>上传</button>\n'
         '</div>\n</div>\n</div>\n\n'
-        '<div class="mask" id="m-share">\n<div class="dialog">\n<h2>分享链接</h2>\n'
-        '<p class="dim" id="share-name" style="margin:0 0 10px"></p>\n'
-        '<input type="text" id="share-url" readonly onclick="this.select()">\n'
-        '<p class="dim" style="margin:10px 0 0">拿到链接的人无需登录即可下载</p>\n'
-        '<div class="foot">\n'
-        '<button type="button" class="ghost" data-close>关闭</button>\n'
-        '<button type="button" id="do-copy">复制链接</button>\n'
-        '</div>\n</div>\n</div>'
+        '<div class="mask" id="m-share">\n<div class="dialog">\n<h2>分享</h2>\n'
+        '<p class="dim" id="share-name" style="margin:0 0 14px"></p>\n'
+        '<label class="lbl">分享页</label>\n'
+        '<div class="linkrow"><input type="text" id="share-url" readonly onclick="this.select()">'
+        '<button type="button" class="ghost copy" data-for="share-url">复制</button></div>\n'
+        '<div id="direct-wrap">\n<label class="lbl">直链（打开即下载，可直接给下载工具）</label>\n'
+        '<div class="linkrow"><input type="text" id="share-direct" readonly onclick="this.select()">'
+        '<button type="button" class="ghost copy" data-for="share-direct">复制</button></div>\n</div>\n'
+        '<p class="dim" style="margin:12px 0 0">拿到链接的人无需登录即可下载</p>\n'
+        '<div class="foot">\n<button type="button" class="ghost" data-close>关闭</button>\n</div>\n</div>\n</div>'
     )
     return page('我的网盘', body, '', DRIVE_JS)
 
@@ -1091,6 +1150,7 @@ class Handler(BaseHTTPRequestHandler):
             'uptime': int(time.time() - START_TIME),
             'users': len(USERS),
             'files': len(FILES),
+            'disk': disk_space(),
         })
 
     def h_login_get(self):
@@ -1228,11 +1288,16 @@ class Handler(BaseHTTPRequestHandler):
                     persist_files()
             token = item['shareToken']
             if wants_json:
+                base = base_url(self.headers)
+                direct = ('%s/s/%s/f/%s' % (base, token, item['id'])
+                          if item.get('type') == 'file' else None)
                 return self.json({
                     'ok': True,
                     'token': token,
                     'name': item.get('name'),
-                    'url': '%s/s/%s' % (base_url(self.headers), token),
+                    'type': item.get('type'),
+                    'url': '%s/s/%s' % (base, token),
+                    'direct': direct,
                 })
             q = ('p=%s&' % urllib.parse.quote(p)) if p else ''
             return self.redirect('/drive?%sshare=%s' % (q, token))
