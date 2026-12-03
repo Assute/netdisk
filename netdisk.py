@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # ---------- 配置 ----------
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = '1.10.0'
+VERSION = '1.11.0'
 START_TIME = time.time()
 DATA_DIR = os.path.join(ROOT, 'data')
 STORE_DIR = os.path.join(ROOT, 'storage')
@@ -1010,9 +1010,10 @@ ROUTES = [
     ('POST', r'^/upload/?$', 'h_upload'),
     ('POST', r'^/share/?$', 'h_share'),
     ('POST', r'^/delete/?$', 'h_delete'),
-    ('GET', r'^/dl/([^/]+)$', 'h_download'),
+    ('GET', r'^/dl/([0-9a-fA-F]+)(?:\.[^/]*)?(?:/.*)?$', 'h_download'),
     ('GET', r'^/s/([^/]+)$', 'h_share_page'),
-    ('GET', r'^/s/([^/]+)/f/([^/]+)$', 'h_share_download'),
+    # 直链后面可以跟 .exe / /文件名 之类，只为让浏览器和下载工具认得出类型，一律忽略
+    ('GET', r'^/s/([^/]+)/f/([0-9a-fA-F]+)(?:\.[^/]*)?(?:/.*)?$', 'h_share_download'),
 ]
 
 COMPILED = [(m, re.compile(rx), name) for m, rx, name in ROUTES]
@@ -1289,8 +1290,11 @@ class Handler(BaseHTTPRequestHandler):
             token = item['shareToken']
             if wants_json:
                 base = base_url(self.headers)
-                direct = ('%s/s/%s/f/%s' % (base, token, item['id'])
-                          if item.get('type') == 'file' else None)
+                direct = None
+                if item.get('type') == 'file':
+                    direct = '%s/s/%s/f/%s/%s' % (
+                        base, token, item['id'],
+                        urllib.parse.quote(item.get('name') or 'file', safe=''))
                 return self.json({
                     'ok': True,
                     'token': token,
