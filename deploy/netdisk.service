@@ -1,0 +1,26 @@
+[Unit]
+Description=mini-netdisk (零依赖个人网盘)
+Documentation=https://github.com/Assute/netdisk
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/netdisk
+ExecStart=/usr/bin/node /opt/netdisk/server.js
+Environment=PORT=3800
+Restart=always
+RestartSec=2
+
+# 用独立低权限用户跑；install.sh 会创建它并给 data/ storage/ 权限
+User=netdisk
+Group=netdisk
+
+# 最小权限加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/netdisk/data /opt/netdisk/storage
+
+[Install]
+WantedBy=multi-user.target

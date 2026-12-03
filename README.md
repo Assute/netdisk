@@ -103,6 +103,63 @@ SESSION_SECRET=xxxx node server.js # 固定会话签名密钥，否则每次启�
 - **上限与清理** — 单文件 512MB、单次 20 个，超限返 413，并把已经写了一半的文件连同句柄一起清掉（Windows 下必须先等 `close` 事件再 `unlink`，否则删不掉）。
 - **数据文件损坏** — `data/*.json` 解析失败时**不会**当空库重建，直接报错退出，避免静默丢数据；同时容忍 BOM。
 
+## 部署到服务器
+
+仓库里带了三个部署文件，一条命令装完：
+
+```
+deploy/install.sh      # 一键：建用户、装 systemd 服务、配 nginx 反代、自检
+deploy/netdisk.service # systemd 单元（开机自启、崩溃自动重启、最小权限）
+deploy/nginx.conf      # nginx server 块（域名、上传大小、反代头）
+```
+
+### 一条命令
+
+```bash
+git clone <this-repo> && cd netdisk
+sudo bash deploy/install.sh app.123102.xyz
+```
+
+脚本会做这些事，每一步都打印结果：
+
+1. 检查 `node` 存在且 >= 18
+2. 建系统用户 `netdisk`，文件装到 `/opt/netdisk`
+3. 写并启动 `netdisk.service`（`Restart=always`，`ProtectSystem=full`，只放开 `data/` 和 `storage/` 可写）
+4. 把 `nginx.conf` 里的域名替换成你传进去的域名，装到 `sites-available` 并软链到 `sites-enabled`
+5. 摘掉 Ubuntu 的默认站点（它会抢 `default_server`）
+6. `nginx -t` 然后 `reload`，最后自检 `127.0.0.1:3800/login` 和带 `Host` 头访问 `127.0.0.1/login`，不通就打印排查顺序
+
+### 上 HTTPS
+
+```bash
+sudo apt install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d app.123102.xyz
+```
+
+`certbot --nginx` 会自己往 server 块里插 443 监听和证书路径，并加 80 → 443 跳转，不用手写证书配置。
+
+应用本身只监听明文 HTTP。它读 `X-Forwarded-Proto` 和 `X-Forwarded-Host`，所以配好 HTTPS 后，页面上的分享链接会自动变成 `https://你的域名/...`。
+
+### 反代常见症状对照
+
+| 你看到 | 原因 | 处理 |
+|---|---|---|
+| `Welcome to nginx!` 紫/黑字默认页 | 请求没进你的 server 块，落到 `default_server` | 检查 `server_name` 是否和地址栏域名一致；`ls -l /etc/nginx/sites-enabled/` 有没有 `netdisk`；删掉 `sites-enabled/default`；`nginx -t && systemctl reload nginx` |
+| 访问任意路径都 `404` 且页面带 `<hr><center>nginx</center>` | 同上，还是 nginx 自己在答 | 同上。判断方法：正常响应会带 `X-Frame-Options: SAMEORIGIN` 头，没有这个头就说明没到 Node |
+| `502 Bad Gateway` | nginx 通了但 Node 没起 | `systemctl status netdisk` / `journalctl -u netdisk -n 50` |
+| 小文件能传，大文件报 `413 Request Entity Too Large` | nginx 默认 `client_max_body_size 1m` | 配置里已经写了 `512m`；自己写的话别漏 |
+| 上传到一半断 | nginx 默认 `proxy_read_timeout 60s` | 配置里已开到 300s，并关掉 `proxy_request_buffering` |
+| 分享链接是 `http://` 但站点是 HTTPS | 没把 `X-Forwarded-Proto` 传给应用 | 配置里已带；自己写的话别漏 |
+
+### 手动部署（不想用脚本）
+
+```bash
+sudo mkdir -p /opt/netdisk && sudo cp server.js package.json /opt/netdisk/
+cd /opt/netdisk && sudo node server.js     # 先手动跑通，确认 3800 在听
+```
+
+确认能起来之后，再照 `deploy/netdisk.service` 和 `deploy/nginx.conf` 里的内容抄到对应位置。
+
 ## 已知边界
 
 - 会话与元数据在内存 + JSON 文件，单进程；多实例要换 Redis 会话与数据库。

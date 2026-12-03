@@ -181,7 +181,13 @@ class HttpError extends Error {
   }
 }
 
-const baseUrl = (req) => `http://${req.headers.host || '127.0.0.1'}`;
+// 放在 nginx 后面时，分享链接要跟着反代给出的协议和域名走
+const baseUrl = (req) => {
+  const first = (v) => String(v || '').split(',')[0].trim();
+  const proto = first(req.headers['x-forwarded-proto']) || 'http';
+  const host = first(req.headers['x-forwarded-host']) || first(req.headers.host) || '127.0.0.1';
+  return `${proto}://${host}`;
+};
 
 /* ---------- HTTP 输出 ---------- */
 

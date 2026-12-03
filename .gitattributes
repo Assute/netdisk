@@ -1,0 +1,12 @@
+# 统一换行符，避免在 Windows 上编辑后传到 Linux 跑不了
+* text=auto
+
+# shell 脚本必须 LF，否则 Linux 报 bad interpreter: /usr/bin/env bash^M
+*.sh text eol=lf
+
+# systemd 单元、nginx 配置也用 LF
+*.service text eol=lf
+*.conf text eol=lf
+
+# 图片是二进制
+*.png binary
