@@ -134,6 +134,14 @@ file_version() {
   printf '%s' "${v:-未知}"
 }
 
+# 正在运行的进程自报版本（磁盘上的文件可能已更新但服务没重启）
+running_version() {
+  [[ $DRY_RUN == 1 ]] && { printf '%s' '—'; return; }
+  local j
+  j="$(curl -s -m 2 "http://127.0.0.1:$PORT/version" 2>/dev/null || true)"
+  printf '%s' "$j" | sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1
+}
+
 # 查 main 的最新 commit SHA。raw.githubusercontent.com 前面有 CDN 缓存，
 # 直接拉 /main/ 下的文件可能拿到旧版本；按 SHA 取是新的（实测 raw/main 会滞后）。
 resolve_sha() {
@@ -284,6 +292,17 @@ PYCHECK
     return 1
   fi
   good "本机 http://127.0.0.1:$PORT/login 正常"
+
+  # 文件版本 vs 运行版本：不一致说明服务没真正重启，是最常见的"更新了但没生效"
+  local fv rv
+  fv="$(file_version "$APP_DIR/netdisk.py")"
+  rv="$(running_version)"
+  if [[ -n "$rv" && "$rv" != "$fv" ]]; then
+    bad "运行中的还是 $rv，文件已是 $fv —— 服务没重启成功"
+    say "手动执行： systemctl restart netdisk"
+    return 1
+  fi
+  good "运行版本 $rv（文件 $fv）"
   return 0
 }
 
@@ -908,7 +927,16 @@ banner() {
   printf '  %s\n' "$(c_dim '零依赖 · Python 标准库 · 不需要 node')"
   printf '\n'
   printf '  服务    %s\n' "$(svc_state)"
-  printf '  版本    %s\n' "$(file_version)"
+  local fv rv
+  fv="$(file_version)"
+  rv="$(running_version)"
+  if [[ -n "$rv" && "$rv" != "—" && "$fv" != "未安装" && "$rv" != "$fv" ]]; then
+    printf '  版本    %s\n' "$(c_yellow "文件 $fv / 运行 $rv（不一致，服务没重启？）")"
+  elif [[ -n "$rv" && "$rv" != "—" ]]; then
+    printf '  版本    %s\n' "$rv"
+  else
+    printf '  版本    %s\n' "$fv"
+  fi
   if [[ $DRY_RUN == 1 ]]; then
     printf '  本机    %s\n' "http://127.0.0.1:$PORT/login（干跑不探测）"
   else

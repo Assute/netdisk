@@ -23,7 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # ---------- 配置 ----------
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = '1.8.0'
+VERSION = '1.8.1'
+START_TIME = time.time()
 DATA_DIR = os.path.join(ROOT, 'data')
 STORE_DIR = os.path.join(ROOT, 'storage')
 USERS_FILE = os.path.join(DATA_DIR, 'users.json')
@@ -966,6 +967,7 @@ def share_tree_html(uid, pid, token, depth):
 
 ROUTES = [
     ('GET', r'^/$', 'h_root'),
+    ('GET', r'^/version/?$', 'h_version'),
     ('GET', r'^/login/?$', 'h_login_get'),
     ('POST', r'^/login/?$', 'h_login_post'),
     ('GET', r'^/logout/?$', 'h_logout'),
@@ -1001,6 +1003,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'SAMEORIGIN')
+        # 页面和接口都不进浏览器缓存，否则更新后可能看到旧界面
+        if ctype.startswith('text/html') or ctype.startswith('application/json'):
+            self.send_header('Cache-Control', 'no-store, must-revalidate')
+            self.send_header('Pragma', 'no-cache')
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -1102,6 +1108,17 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 登录 ----
     def h_root(self):
         self.redirect('/drive' if self.sess else '/login')
+
+    def h_version(self):
+        # 正在运行的进程自报版本，用来和磁盘上的文件版本对照
+        self.json({
+            'version': VERSION,
+            'pid': os.getpid(),
+            'started': int(START_TIME),
+            'uptime': int(time.time() - START_TIME),
+            'users': len(USERS),
+            'files': len(FILES),
+        })
 
     def h_login_get(self):
         if self.sess:
