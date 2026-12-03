@@ -234,6 +234,45 @@ nginx_style() {
   fi
 }
 
+# 判断 nginx 实际加载的配置里有没有我们的 server_name
+nginx_has_server() {
+  nginx -T 2>/dev/null | grep -qE "^[[:space:]]*server_name[[:space:]]+$1([[:space:]]|;)" && return 0
+  return 1
+}
+
+# 有些机器上 nginx.conf 里 sites-enabled 的 include 被注释掉了，
+# 光写文件不生效。这里发现没加载就自动退回 conf.d。
+ensure_loaded() {
+  local domain="$1"
+  if nginx_has_server "$domain"; then
+    good "配置已被 nginx 加载"
+    return 0
+  fi
+
+  say "配置没被 nginx 加载（多半是 nginx.conf 没 include sites-enabled）"
+  if [[ -d /etc/nginx/conf.d ]]; then
+    say "改用 /etc/nginx/conf.d/netdisk.conf"
+    nginx_conf_body "$domain" > /etc/nginx/conf.d/netdisk.conf
+    rm -f /etc/nginx/sites-enabled/netdisk 2>/dev/null || true
+    if ! nginx -t 2>&1 | sed 's/^/    /'; then
+      bad "conf.d 版本也有语法错误"
+      return 1
+    fi
+    systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || true
+    if nginx_has_server "$domain"; then
+      good "已改用 conf.d 并加载成功"
+      return 0
+    fi
+  fi
+
+  bad "写了配置但 nginx 始终没加载它"
+  say "当前 nginx 认到的 server_name："
+  nginx -T 2>/dev/null | grep -E '^[[:space:]]*server_name' | sed 's/^/    /' || true
+  say "nginx.conf 里的 include："
+  grep -nE '^[[:space:]]*include' /etc/nginx/nginx.conf 2>/dev/null | sed 's/^/    /' || true
+  return 1
+}
+
 nginx_conf_body() {
   local domain="$1"
   cat <<EOF
@@ -265,6 +304,11 @@ configure_nginx() {
   local domain="${1:-}"
   [[ -z "$domain" ]] && domain="$(ask '域名（例如 app.example.com）')"
   [[ -z "$domain" ]] && { bad "域名不能为空"; return 1; }
+  if [[ "$domain" == *example.com* || "$domain" == *example.org* ]]; then
+    bad "“$domain” 看着是占位域名，不是你的真实域名"
+    say "换成你自己的再试（比如 app.你的域名.xyz）"
+    if ! confirm "仍然用它继续？"; then return 1; fi
+  fi
 
   if ! command -v nginx >/dev/null 2>&1; then
     bad "没装 nginx，跳过反代"
@@ -339,17 +383,31 @@ configure_nginx() {
   systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || true
   good "nginx 已重载"
 
-  local code
+  # 确认这份配置真的被加载了；没加载就自动退回 conf.d
+  ensure_loaded "$domain" || return 1
+
+  local code hdr has_app_hdr
   code="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $domain" "http://127.0.0.1/login" || true)"
+  hdr="$(curl -sI -H "Host: $domain" "http://127.0.0.1/login" 2>/dev/null || true)"
+  if echo "$hdr" | grep -qi 'x-frame-options'; then has_app_hdr=1; else has_app_hdr=0; fi
+
   if [[ "$code" == "200" ]]; then
     good "反代自检通过（带 Host 头访问 127.0.0.1/login 返回 200）"
     say "访问地址：http://$domain"
   else
     bad "反代自检返回 $code"
-    say "排查顺序："
-    say "  1) ls -l /etc/nginx/sites-enabled/     指向对不对"
-    say "  2) nginx -T | grep -n server_name      域名被别处吃掉了？"
-    say "  3) ss -ltnp | grep :$PORT              应用在不在听"
+    if [[ $has_app_hdr == 1 ]]; then
+      say "响应带了应用自己的头，说明到了应用但路径不对"
+      say "  检查 systemctl status netdisk，以及 nginx 里 proxy_pass 端口是否为 $PORT"
+    else
+      say "响应没有应用的头，说明还是 nginx 自己在答"
+      say "  当前 nginx 认到的 server_name："
+      nginx -T 2>/dev/null | grep -E '^[[:space:]]*server_name' | sed 's/^/    /' || true
+      say "  enabled 目录："
+      ls -l /etc/nginx/sites-enabled/ 2>/dev/null | sed 's/^/    /' || true
+      say "  conf.d 目录："
+      ls -l /etc/nginx/conf.d/ 2>/dev/null | sed 's/^/    /' || true
+    fi
     return 1
   fi
 
@@ -615,6 +673,19 @@ if [[ -z "${DOMAIN:-}" ]]; then
   fi
   menu_loop
   exit $?
+fi
+
+# 带了域名参数时，如果是交互终端，先问一句：直装 还是 进菜单
+if [[ -n "${DOMAIN:-}" && -t 0 && $DRY_RUN == 0 ]]; then
+  printf '\n  检测到参数：%s\n' "$DOMAIN"
+  printf '  [1] 直接安装（非交互，一路装到底）\n'
+  printf '  [2] 进入交互菜单（一项一项来）\n\n'
+  read -r -p "  请选择 [1]: " _mode || _mode="1"
+  if [[ "${_mode:-1}" == "2" ]]; then
+    need_root
+    menu_loop
+    exit $?
+  fi
 fi
 
 need_root "$DOMAIN"

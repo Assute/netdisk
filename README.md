@@ -8,6 +8,12 @@
 python3 netdisk.py      # 就这一行
 ```
 
+装到服务器（一条命令，进序号菜单）：
+
+```bash
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/Assute/netdisk/main/install.sh)"
+```
+
 ## 它是什么
 
 拿来就跑的个人网盘，默认 3800 端口。
@@ -21,15 +27,21 @@ python3 netdisk.py      # 就这一行
 
 ## 安装到服务器
 
-三种用法，按需选。
+### 一键安装（交互菜单，推荐）
 
-### 1. 交互菜单（推荐，会问你要装什么）
+```bash
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/Assute/netdisk/main/install.sh)"
+```
+
+一条命令，直接进序号菜单，问你装什么、域名是什么。
+
+> 为什么不是 `curl ... | sudo bash`？因为管道会占掉标准输入，菜单读不到你敲的字，只能一路非交互装到底。用 `bash -c "$(curl ...)"` 把脚本当参数传进去，标准输入留给终端，才有交互。
+
+### 菜单长这样
 
 ```bash
 sudo bash install.sh
 ```
-
-出来一个序号菜单：
 
 ```
   [1] 安装 / 更新网盘应用（systemd 常驻）
@@ -46,13 +58,13 @@ sudo bash install.sh
 | 序号 | 做什么 | 会问你什么 |
 |---|---|---|
 | 1 | 查 python3 → 建用户 → 装文件 → 写 systemd → 启动 → 等 `/login` 能响应 | 无 |
-| 2 | 配 nginx 反代（自动识别 Debian/宝塔/conf.d 三种布局），写配置 → `nginx -t` → 重载 → 自检 | 域名 |
+| 2 | 配 nginx 反代（自动识别 Debian/宝塔/conf.d 三种布局），写配置 → `nginx -t` → 重载 → 确认被加载 → 自检 | 域名 |
 | 3 | 申请证书：先校验域名解析是否指向本机，再装 certbot，跑 `certbot --nginx --redirect` | 域名、邮箱（可空） |
 | 4 | 服务是否 running、本机 `/login` 状态码、反代配置在不在、占用磁盘 | 无 |
 | 5 | `journalctl -u netdisk -n 40` | 无 |
 | 6 | 停服务、删 unit 和反代配置，问你要不要保留数据 | 两次确认 |
 
-### 2. 一行装完（不问，直接干）
+### 非交互一键装完（不问，直接干）
 
 ```bash
 # 装应用 + 配反代
@@ -62,13 +74,13 @@ curl -fsSL https://raw.githubusercontent.com/Assute/netdisk/main/install.sh | su
 curl -fsSL https://raw.githubusercontent.com/Assute/netdisk/main/install.sh | sudo bash -s app.example.com --cert
 ```
 
-在仓库里跑就是 `sudo bash install.sh app.example.com [--cert]`。
+> 带域名参数又是在终端里跑的话，脚本会先问一句：`[1] 直接安装` 还是 `[2] 进入交互菜单`，不会闷头装完才发现不对劲。
 
-### 3. 干跑（只看要做什么，不碰系统）
+### 干跑（只看要做什么，不碰系统）
 
 ```bash
-bash install.sh --dry-run          # 进菜单，所有动作只打印
-bash install.sh --dry-run app.example.com   # 连反代配置内容一起打出来
+bash install.sh --dry-run                    # 进菜单，所有动作只打印
+bash install.sh --dry-run app.example.com    # 连反代配置内容一起打出来
 ```
 
 ### 安装脚本会做的检查
