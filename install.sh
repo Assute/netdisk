@@ -18,7 +18,8 @@ APP_DIR=/opt/netdisk
 SVC_USER=netdisk
 PORT="${PORT:-3800}"
 STATE_FILE="$APP_DIR/.install.conf"
-RAW_BASE="https://raw.githubusercontent.com/Assute/netdisk/main"
+RAW_BASE="https://raw.githubusercontent.com/Assute/netdisk"
+REPO_SLUG="Assute/netdisk"
 CRT_DIR="$APP_DIR"
 
 DRY_RUN=0
@@ -133,8 +134,17 @@ file_version() {
   printf '%s' "${v:-未知}"
 }
 
+# 查 main 的最新 commit SHA。raw.githubusercontent.com 前面有 CDN 缓存，
+# 直接拉 /main/ 下的文件可能拿到旧版本；按 SHA 取是新的（实测 raw/main 会滞后）。
+resolve_sha() {
+  local json
+  json="$(curl -fsSL -m 10 -H 'Accept: application/vnd.github+json' \
+          "https://api.github.com/repos/$REPO_SLUG/commits/main" 2>/dev/null || true)"
+  printf '%s' "$json" | sed -n 's/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -1
+}
+
 fetch_source() {
-  local self_dir="" tmp=""
+  local self_dir=""
   if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
     self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   fi
@@ -142,26 +152,61 @@ fetch_source() {
   if [[ -n "$self_dir" && -f "$self_dir/netdisk.py" ]]; then
     SRC_FILE="$self_dir/netdisk.py"
     SELF_DIR="$self_dir"
-    good "使用本地 netdisk.py"
+    good "使用本地 netdisk.py（版本 $(file_version "$SRC_FILE")）"
     return 0
   fi
 
   SELF_DIR="$self_dir"
   TMP_DL="$(mktemp /tmp/netdisk.XXXXXX.py)"
   step "下载 netdisk.py"
-  # 加时间戳穿透 raw.githubusercontent 的 CDN 缓存，否则可能拿到旧版本
-  local url="$RAW_BASE/netdisk.py?v=$(date +%s)"
+
+  local sha=""
   if command -v curl >/dev/null 2>&1; then
-    run curl -fsSL "$url" -o "$TMP_DL" || { bad "下载失败"; return 1; }
-  elif command -v wget >/dev/null 2>&1; then
-    run wget -qO "$TMP_DL" "$url" || { bad "下载失败"; return 1; }
-  else
-    bad "没有 curl / wget，请先 git clone 仓库再跑"
-    return 1
+    sha="$(resolve_sha)"
   fi
-  SRC_FILE="$TMP_DL"
-  good "已下载（版本 $(file_version "$TMP_DL")）"
-  return 0
+
+  local urls=()
+  if [[ -n "$sha" ]]; then
+    urls+=("$RAW_BASE/$sha/netdisk.py")
+    urls+=("https://cdn.jsdelivr.net/gh/$REPO_SLUG@$sha/netdisk.py")
+    say "最新提交：${sha:0:8}"
+  else
+    say "取不到提交号，退回 master/main 直链（可能是 CDN 缓存）"
+    urls+=("https://cdn.jsdelivr.net/gh/$REPO_SLUG@main/netdisk.py")
+    urls+=("$RAW_BASE/main/netdisk.py")
+  fi
+
+  if [[ $DRY_RUN == 1 ]]; then
+    SRC_FILE="$TMP_DL"
+    good "（干跑）将下载 ${urls[0]}"
+    return 0
+  fi
+
+  local u got=0
+  for u in "${urls[@]}"; do
+    got=0
+    if command -v curl >/dev/null 2>&1; then
+      run curl -fsSL --retry 2 --retry-delay 1 -m 60 "$u" -o "$TMP_DL" 2>/dev/null && got=1
+    elif command -v wget >/dev/null 2>&1; then
+      run wget -q --tries=2 --timeout=30 -O "$TMP_DL" "$u" 2>/dev/null && got=1
+    else
+      bad "没有 curl / wget，请先 git clone 仓库再跑"
+      return 1
+    fi
+    if [[ $got == 1 ]]; then
+      # 内容自检：必须是个 Python 脚本且带 VERSION，否则说明拿到的是缓存/错误页
+      if head -1 "$TMP_DL" 2>/dev/null | grep -q '^#!' && [[ "$(file_version "$TMP_DL")" != "未知" ]]; then
+        SRC_FILE="$TMP_DL"
+        good "已下载（版本 $(file_version "$TMP_DL")）"
+        say "来源 $u"
+        return 0
+      fi
+      say "这个地址拿到的不是有效脚本，换下一个"
+    fi
+  done
+
+  bad "所有下载地址都失败了"
+  return 1
 }
 
 install_app() {
@@ -179,6 +224,10 @@ install_app() {
     install -m 0755 "$SRC_FILE" "$APP_DIR/netdisk.py"
     chown -R "$SVC_USER:$SVC_USER" "$APP_DIR"
     chmod 0750 "$APP_DIR/data" "$APP_DIR/storage"
+  fi
+  if [[ $DRY_RUN != 1 && ! -f "$APP_DIR/netdisk.py" ]]; then
+    bad "文件没装上：$APP_DIR/netdisk.py 不存在"
+    return 1
   fi
   good "文件就位（版本 $(file_version "$APP_DIR/netdisk.py")）"
 
@@ -212,6 +261,10 @@ EOF
     systemctl daemon-reload
     systemctl enable netdisk >/dev/null 2>&1 || true
     systemctl restart netdisk
+  fi
+  if [[ $DRY_RUN != 1 ]] && ! systemctl cat netdisk >/dev/null 2>&1; then
+    bad "systemd 单元没注册成功，检查 /etc/systemd/system/netdisk.service"
+    return 1
   fi
   good "服务已注册"
 
