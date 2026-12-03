@@ -19,6 +19,7 @@
 | 功能 | 说明 |
 |---|---|
 | 登录 | 账号密码，bcrypt 校验，失败 401 |
+| 账号设置 | 登录后可改账号和密码，改前必须验证当前密码 |
 | 文件夹 | 无限层级，面包屑导航，删除级联清理子项和磁盘文件 |
 | 上传 | 拖拽或点选，多文件，XHR 带进度条，单文件 512MB |
 | 分享 | 一键生成长链接，文件和文件夹都能分享，文件夹分享页递归列出内容 |
@@ -69,6 +70,7 @@ node server.js
 | GET | `/` | 有会话跳 `/drive`，否则跳 `/login` |
 | GET/POST | `/login` | 登录，bcrypt 校验，失败返 401 |
 | GET | `/logout` | 销毁会话 |
+| GET/POST | `/account` | 账号设置，改账号/改密码，需验证当前密码 |
 | GET | `/drive?p=<folderId>` | 目录浏览，`p` 为空表示根 |
 | POST | `/folder` | 新建文件夹 `name` + `p` |
 | POST | `/upload` | 上传，multipart `files`（最多 20 个）+ `p` |
@@ -81,6 +83,7 @@ node server.js
 ## 实现要点
 
 - **密码**：`bcryptjs` 10 轮散列存盘；比对走 `bcrypt.compareSync`，不做明文比较。
+- **改账号密码**：`/account` 先 `compareSync` 校验当前密码，通过后才允许改；账号重名拒绝、密码低于 4 位拒绝、两次不一致拒绝。改完会话里的用户名同步更新，不用重新登录。
 - **会话**：`express-session`，`httpOnly` + `sameSite=lax`，密钥每次启动随机（想固定就设 `$env:SESSION_SECRET`）。会话存内存，重启即登出。
 - **文件名**：`multipart` 的 `filename` 字段被 busboy 按 latin1 解出，`fixName()` 重新按 UTF-8 解码，中文名不乱码。
 - **越权**：所有写操作校验 `item.userId === 会话用户`；分享下载额外校验目标项在分享根的子树内，否则 403。

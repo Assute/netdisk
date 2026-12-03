@@ -187,8 +187,25 @@ function page(title, body, wrapClass, script) {
 <title>${esc(title)}</title><style>${CSS}</style></head><body><div class="wrap${wrapClass ? ' ' + wrapClass : ''}">${body}</div>${script ? `<script>${script}</script>` : ''}</body></html>`;
 }
 
-/* ---------- 前端脚本（仅主目录页） ---------- */
+/* ---------- 账号设置页 ---------- */
 
+function accountPage(user, message) {
+  return `<div class="top"><h1>账号设置</h1><span class="dim">${esc(user.username)}</span><span class="sp"></span>
+<a class="dim" href="/drive">返回网盘</a></div>
+<div class="card" style="max-width:480px">
+${message ? `<p class="err">${esc(message)}</p>` : ''}
+<form method="post" action="/account">
+<div class="row"><input type="password" name="current" placeholder="当前密码" required autofocus></div>
+<div class="row"><input type="text" name="username" value="${esc(user.username)}" placeholder="账号" required maxlength="40" autocomplete="username"></div>
+<div class="row"><input type="password" name="password" placeholder="新密码（留空则不修改）" autocomplete="new-password"></div>
+<div class="row"><input type="password" name="password2" placeholder="确认新密码" autocomplete="new-password"></div>
+<div class="row" style="margin-bottom:0"><button type="submit">保存</button></div>
+</form>
+<p class="dim" style="margin:14px 0 0">修改前必须验证当前密码；密码以 bcrypt 散列存储，不保存明文。</p>
+</div>`;
+}
+
+/* ---------- 前端脚本（仅主目录页） ---------- */
 const DRIVE_JS = `
 (function(){
   var mFolder = document.getElementById('m-folder');
@@ -392,6 +409,45 @@ app.post('/login', (req, res) => {
 
 app.get('/logout', (req, res) => req.session.destroy(() => res.redirect('/login')));
 
+/* 账号设置：登录后改账号 / 改密码 */
+
+const currentUser = (req) => state.users.find((u) => u.id === req.session.uid) || null;
+
+app.get('/account', requireAuth, (req, res) => {
+  const user = currentUser(req);
+  if (!user) return res.redirect('/logout');
+  res.type('html').send(page('账号设置', accountPage(user, '')));
+});
+
+app.post('/account', requireAuth, (req, res) => {
+  const user = currentUser(req);
+  if (!user) return res.redirect('/logout');
+
+  const body = req.body || {};
+  const curPass = String(body.current || '');
+  const newName = String(body.username || '').trim();
+  const pass1 = String(body.password || '');
+  const pass2 = String(body.password2 || '');
+  const fail = (msg) => res.status(400).type('html').send(page('账号设置', accountPage(user, msg)));
+
+  if (!bcrypt.compareSync(curPass, user.passHash)) return fail('当前密码不正确');
+  if (!newName) return fail('账号不能为空');
+  if (newName.length > 40) return fail('账号最多 40 个字符');
+  if (state.users.some((u) => u.id !== user.id && u.username === newName)) return fail('这个账号名已被占用');
+  if (pass1 || pass2) {
+    if (pass1.length < 4) return fail('新密码至少 4 位');
+    if (pass1 !== pass2) return fail('两次输入的新密码不一致');
+  }
+
+  user.username = newName;
+  if (pass1) user.passHash = bcrypt.hashSync(pass1, 10);
+  user.updatedAt = new Date().toISOString();
+  persistUsers();
+
+  req.session.uname = user.username;
+  res.redirect('/drive?ok=account');
+});
+
 /* 主目录 */
 
 app.get('/drive', requireAuth, (req, res) => {
@@ -429,11 +485,17 @@ app.get('/drive', requireAuth, (req, res) => {
 <input type="text" readonly value="${esc(baseUrl(req))}/s/${esc(share)}" onclick="this.select()"></div>`
     : '';
 
+  const notice =
+    req.query.ok === 'account'
+      ? `<div class="banner">账号设置已保存（账号或密码已更新）</div>`
+      : '';
+
   res.type('html').send(
     page(
       '我的网盘',
       `<div class="top"><h1>我的网盘</h1><span class="dim">${esc(req.session.uname)}</span><span class="sp"></span>
-<a class="dim" href="/logout">退出登录</a></div>
+<a class="dim" href="/account">账号设置</a><span class="dim">·</span><a class="dim" href="/logout">退出登录</a></div>
+${notice}
 ${banner}
 <input type="hidden" id="cur-p" value="${esc(p)}">
 <div class="card">
