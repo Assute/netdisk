@@ -447,9 +447,19 @@ EOF
 }
 
 configure_nginx() {
-  local domain="${1:-}"
-  [[ -z "$domain" ]] && domain="$(ask '域名（例如 app.example.com）')"
+  local domain="${1:-}" saved="${2:-}"
+  [[ -z "$saved" ]] && { load_state; saved="${DOMAIN:-}"; }
+  if [[ -z "$domain" ]]; then
+    domain="$(ask '域名（回车保持当前）' "${saved:-app.example.com}")"
+  fi
   [[ -z "$domain" ]] && { bad "域名不能为空"; return 1; }
+  if [[ -n "$saved" && "$saved" != "$domain" ]]; then
+    say "域名从 $saved 改成 $domain"
+    say "旧的 nginx 配置会被覆盖；证书要为新域名重新申请（菜单 3）"
+    if [[ -f "/www/server/panel/vhost/nginx/$saved.conf" ]]; then
+      say "宝塔旧配置仍存在：/www/server/panel/vhost/nginx/$saved.conf（建议删掉或改 server_name）"
+    fi
+  fi
   if [[ "$domain" == *example.com* || "$domain" == *example.org* ]]; then
     bad "“$domain” 看着是占位域名，不是你的真实域名"
     say "换成你自己的再试（比如 app.你的域名.xyz）"
@@ -645,10 +655,12 @@ ensure_certbot() {
 }
 
 issue_cert() {
-  local domain="${1:-}"
+  local domain="${1:-}" saved=""
   load_state
-  [[ -z "$domain" ]] && domain="${DOMAIN:-}"
-  [[ -z "$domain" ]] && domain="$(ask '要申请证书的域名')"
+  saved="${DOMAIN:-}"
+  if [[ -z "$domain" ]]; then
+    domain="$(ask '要申请证书的域名（回车保持当前）' "${saved:-}")"
+  fi
   [[ -z "$domain" ]] && { bad "域名不能为空"; return 1; }
 
   step "申请 HTTPS 证书（$domain）"
@@ -1088,8 +1100,8 @@ menu_loop() {
     read -r -p "  请输入序号: " choice || { printf '\n'; return 0; }
     case "$choice" in
       1) install_app ;;
-      2) load_state; configure_nginx "${DOMAIN:-}" ;;
-      3) issue_cert ;;
+      2) configure_nginx "" "" ;;
+      3) issue_cert "" ;;
       4) show_status ;;
       5) show_logs ;;
       6) do_uninstall ;;
