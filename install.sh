@@ -332,6 +332,29 @@ find_nginx() {
   return 1
 }
 
+# nginx -t 会因为日志目录/pid 目录缺失直接失败（certbot --nginx 会因此报插件错误）。
+# 这里先补目录，失败时按报错里 open() 的路径再补一次。
+ensure_nginx_ok() {
+  local out p
+  mkdir -p /var/log/nginx /var/lib/nginx /run 2>/dev/null || true
+  out="$("${NGINX_BIN:-nginx}" -t 2>&1)"
+  if [[ $? -eq 0 ]]; then
+    return 0
+  fi
+  local fixed=0
+  while IFS= read -r p; do
+    [[ -z "$p" ]] && continue
+    if mkdir -p "$(dirname "$p")" 2>/dev/null; then
+      say "已补建目录 $(dirname "$p")"
+      fixed=1
+    fi
+  done < <(printf '%s\n' "$out" | sed -n 's/.*open() "\([^"]*\)" failed.*/\1/p')
+  [[ $fixed == 1 ]] || return 1
+  out="$("${NGINX_BIN:-nginx}" -t 2>&1)"
+  [[ $? -eq 0 ]] || { printf '%s\n' "$out" | sed 's/^/    /'; return 1; }
+  return 0
+}
+
 install_nginx() {
   if command -v apt-get >/dev/null 2>&1; then
     run apt-get update -qq && run apt-get install -y -qq nginx
@@ -544,10 +567,11 @@ configure_nginx() {
     save_state "$domain"
     return 0
   fi
-  if ! "${NGINX_BIN:-nginx}" -t 2>&1 | sed 's/^/    /'; then
-    bad "nginx 配置有语法错误，已中止重载"
+  if ! ensure_nginx_ok; then
+    bad "nginx 配置自检不通过，已中止重载"
     return 1
   fi
+  "${NGINX_BIN:-nginx}" -t 2>&1 | sed 's/^/    /'
   systemctl reload nginx 2>/dev/null || "${NGINX_BIN:-nginx}" -s reload 2>/dev/null || true
   good "nginx 已重载"
 
@@ -692,6 +716,15 @@ issue_cert() {
 
   ensure_certbot || return 1
 
+  # certbot --nginx 会先跑 nginx -t，不通过就直接报插件错误
+  if ! ensure_nginx_ok; then
+    bad "nginx 配置自检不通过，certbot 无法工作"
+    say "常见原因：/var/log/nginx 等目录缺失。可手动执行："
+    say "  mkdir -p /var/log/nginx && ${NGINX_BIN:-nginx} -t"
+    return 1
+  fi
+  good "nginx 配置自检通过"
+
   local email
   email="$(ask '邮箱（用于证书到期通知，可留空）')"
 
@@ -714,6 +747,7 @@ issue_cert() {
     say "  1) 80 端口没放行（云服务器安全组 / 防火墙）"
     say "  2) 域名还没解析到本机，或 DNS 未生效"
     say "  3) 同一域名申请次数过多，触发了 Let's Encrypt 频率限制"
+    say "  4) nginx 自身 -t 不通过（比如日志目录缺失），certbot 插件会直接报 MisconfigurationError"
     return 1
   fi
   good "证书已签发并自动配置到 nginx"
